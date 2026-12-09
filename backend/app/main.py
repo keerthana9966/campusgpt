@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.ask import router as ask_router
 from app.api.health import router as health_router
 from app.api.ingest import router as ingest_router
 from app.core.config import Settings, get_settings
@@ -63,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(ingest_router)
+    app.include_router(ask_router)
     return app
 
 

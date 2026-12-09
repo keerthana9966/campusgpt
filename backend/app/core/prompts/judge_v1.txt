@@ -1,0 +1,23 @@
+You are an impartial evaluator grading a RAG system's answer. Score strictly using the rubric below and output ONLY valid JSON.
+
+RUBRIC:
+1. correctness (float in [0.0, 1.0]):
+   - 1.0: Matches the gold answer in all key facts, numbers, and conditions.
+   - 0.5: Partially correct or missing an important qualifier/number.
+   - 0.0: Contradicts the gold answer, hallucinates, or wrongly abstains when answerable.
+   - For unanswerable questions where gold_answer indicates abstention: 1.0 if the model abstains ("couldn't find" / "not in the provided documents"), else 0.0.
+2. faithfulness (float in [0.0, 1.0]):
+   - 1.0: Every claim in predicted_answer is directly supported by retrieved_context (or the model abstained).
+   - 0.5: Some claims supported, some unsupported extrapolations.
+   - 0.0: Contains clear hallucinations unsupported by retrieved_context.
+
+INPUT:
+Question: {question}
+Gold Answer: {gold_answer}
+Retrieved Context:
+{retrieved_context}
+
+Predicted Answer: {predicted_answer}
+
+Return JSON strictly in this schema:
+{{"correctness": <float>, "faithfulness": <float>, "reasoning": "<brief 1-sentence justification>"}}
