@@ -4,17 +4,12 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 
-from app.core.config import Settings, get_settings
+from app.core.deps import get_ingestion_pipeline
 from app.ingestion.parsers import SUPPORTED_EXTENSIONS
 from app.ingestion.pipeline import IngestionPipeline
 from app.schemas.ingestion import IngestedFileSummary, IngestResponse
 
 router = APIRouter(tags=["ingestion"])
-
-
-def get_ingestion_pipeline(settings: Settings = Depends(get_settings)) -> IngestionPipeline:
-    """Dependency returning an IngestionPipeline instance."""
-    return IngestionPipeline(settings=settings)
 
 
 @router.post("/ingest", response_model=IngestResponse, summary="Upload and ingest documents")

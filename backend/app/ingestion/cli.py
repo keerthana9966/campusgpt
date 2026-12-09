@@ -7,6 +7,7 @@ from pathlib import Path
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.ingestion.pipeline import IngestionPipeline
+from app.retrieval.hybrid import HybridRetriever
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,7 +29,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    pipeline = IngestionPipeline(settings=settings)
+    retriever = HybridRetriever(settings=settings)
+    pipeline = IngestionPipeline(settings=settings, on_chunks_updated=retriever.sync_corpus)
     response = pipeline.ingest_directory(args.dir, force=args.force)
     print(response.model_dump_json(indent=2))
     has_failures = any(r.status == "failed" for r in response.results)

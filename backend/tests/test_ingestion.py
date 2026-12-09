@@ -8,6 +8,7 @@ import httpx
 import pymupdf
 import pytest
 from app.core.config import Settings
+from app.core.deps import get_ingestion_pipeline
 from app.ingestion.chunker import chunk_pages, count_tokens, split_into_sections
 from app.ingestion.cleaner import clean_pages, clean_text
 from app.ingestion.parsers import FileParseError, UnsupportedFileError, parse_bytes
@@ -171,6 +172,9 @@ async def test_post_ingest_endpoint_and_directory_cli(tmp_path: Path) -> None:
         chunk_overlap=30,
     )
     app = create_app(settings)
+    app.dependency_overrides[get_ingestion_pipeline] = lambda: IngestionPipeline(
+        settings=settings, store=SQLiteChunkStore(tmp_path / "chunks.db")
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         resp = await client.post(
