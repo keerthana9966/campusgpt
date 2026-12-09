@@ -26,6 +26,7 @@ data/raw/*
 !data/raw/samples/**
 data/chroma/
 data/bm25/
+backend/data/
 
 # Eval outputs
 eval/results/*
