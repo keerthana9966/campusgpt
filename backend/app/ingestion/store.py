@@ -28,6 +28,10 @@ class ChunkSink(Protocol):
         """Return persisted chunks, optionally filtered by filename."""
         ...
 
+    def list_documents(self) -> list[dict[str, str | int]]:
+        """Return summary metadata (file, file_hash, chunk_count) for ingested documents."""
+        ...
+
 
 class SQLiteChunkStore:
     """SQLite-backed chunk store tracking file hashes and content-hash deduplication."""
@@ -151,5 +155,25 @@ class SQLiteChunkStore:
                 content_hash=str(row["content_hash"]),
                 file_hash=str(row["file_hash"]),
             )
+            for row in rows
+        ]
+
+    def list_documents(self) -> list[dict[str, str | int]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT f.file, f.file_hash, COUNT(c.chunk_id) AS chunk_count
+                FROM ingested_files f
+                LEFT JOIN chunks c ON f.file = c.file
+                GROUP BY f.file, f.file_hash
+                ORDER BY f.file
+                """
+            ).fetchall()
+        return [
+            {
+                "file": str(row["file"]),
+                "file_hash": str(row["file_hash"]),
+                "chunk_count": int(row["chunk_count"]),
+            }
             for row in rows
         ]

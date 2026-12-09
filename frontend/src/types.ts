@@ -1,0 +1,78 @@
+export interface Citation {
+  index: number;
+  chunk_id: string;
+  file: string;
+  page: number;
+  section_title: string;
+  snippet: string;
+  score: number;
+}
+
+export interface StageLatency {
+  rewrite_ms: number;
+  retrieve_ms: number;
+  rerank_ms: number;
+  generate_ms: number;
+  total_ms: number;
+}
+
+export interface AskResponse {
+  answer: string;
+  citations: Citation[];
+  confidence: number;
+  abstained: boolean;
+  rewritten_query?: string | null;
+  latency_ms: number;
+  stage_latencies: StageLatency;
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations?: Citation[];
+  candidateCitations?: Citation[];
+  confidence?: number;
+  abstained?: boolean;
+  rewrittenQuery?: string | null;
+  latencyMs?: number;
+  stageLatencies?: StageLatency;
+  isStreaming?: boolean;
+  error?: string;
+}
+
+export interface DocumentInfo {
+  file: string;
+  file_hash: string;
+  chunk_count: number;
+}
+
+export interface IngestedFileSummary {
+  file: string;
+  file_hash: string;
+  status: "ingested" | "skipped_duplicate" | "reingested" | "failed";
+  pages: number;
+  chunks_created: number;
+  error?: string | null;
+}
+
+export interface IngestResponse {
+  files_processed: number;
+  chunks_created: number;
+  chunks_skipped: number;
+  results: IngestedFileSummary[];
+}
+
+export interface HealthStatus {
+  status: string;
+  app_name: string;
+  environment: string;
+  version: string;
+  llm_provider: string;
+  guardrails_enabled: boolean;
+}

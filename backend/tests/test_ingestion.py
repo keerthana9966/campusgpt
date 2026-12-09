@@ -187,6 +187,11 @@ async def test_post_ingest_endpoint_and_directory_cli(tmp_path: Path) -> None:
         assert body["chunks_created"] == 1
         assert body["results"][0]["status"] == "ingested"
 
+        docs_resp = await client.get("/documents")
+        assert docs_resp.status_code == 200
+        assert docs_resp.json()["documents"][0]["file"] == "sample.txt"
+        assert docs_resp.json()["documents"][0]["chunk_count"] == 1
+
         bad_resp = await client.post(
             "/ingest",
             files=[("files", ("bad.exe", b"mz", "application/octet-stream"))],

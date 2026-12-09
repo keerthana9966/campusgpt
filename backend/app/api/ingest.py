@@ -49,3 +49,11 @@ async def ingest_files(
         chunks_skipped=total_skipped,
         results=results,
     )
+
+
+@router.get("/documents", summary="List ingested documents and chunk counts")
+async def list_documents(
+    pipeline: IngestionPipeline = Depends(get_ingestion_pipeline),
+) -> dict[str, list[dict[str, str | int]]]:
+    """Return currently indexed documents and their chunk counts."""
+    return {"documents": pipeline.store.list_documents()}
