@@ -21,6 +21,7 @@ class AskRequest(BaseModel):
     top_k: int | None = Field(default=None, ge=1, le=20)
     filters: RetrievalFilter | None = None
     history: list[ChatTurn] = Field(default_factory=list)
+    session_id: str | None = None
     mode: RetrievalMode = "hybrid_rerank"
 
 

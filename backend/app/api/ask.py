@@ -25,6 +25,7 @@ async def ask_question_stream(
     rag_service: RAGService = Depends(get_rag_service),
 ) -> StreamingResponse:
     """Stream retrieval metadata, answer tokens, and final validated citations over SSE."""
+    rag_service.validate_request(payload)
     return StreamingResponse(
         rag_service.stream_ask(payload),
         media_type="text/event-stream",

@@ -6,6 +6,7 @@ from fastapi import Depends
 
 from app.core.config import Settings, get_settings
 from app.generation.rag import RAGService
+from app.generation.rewriter import ConversationMemory
 from app.ingestion.pipeline import IngestionPipeline
 from app.llm.base import BaseLLM
 from app.llm.factory import create_llm
@@ -63,10 +64,21 @@ def get_llm(settings: Settings = Depends(get_settings)) -> BaseLLM:
     return create_llm(settings)
 
 
+@lru_cache(maxsize=4)
+def _cached_memory(max_turns: int) -> ConversationMemory:
+    return ConversationMemory(max_turns=max_turns)
+
+
+def get_memory(settings: Settings = Depends(get_settings)) -> ConversationMemory:
+    """Return shared ConversationMemory instance."""
+    return _cached_memory(settings.max_history_turns)
+
+
 def get_rag_service(
     settings: Settings = Depends(get_settings),
     retriever: HybridRetriever = Depends(get_retriever),
     llm: BaseLLM = Depends(get_llm),
+    memory: ConversationMemory = Depends(get_memory),
 ) -> RAGService:
-    """Return a RAGService wired with configured retriever and LLM."""
-    return RAGService(settings=settings, retriever=retriever, llm=llm)
+    """Return a RAGService wired with configured retriever, LLM, and conversation memory."""
+    return RAGService(settings=settings, retriever=retriever, llm=llm, memory=memory)
