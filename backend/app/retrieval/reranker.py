@@ -47,11 +47,18 @@ class CrossEncoderReranker:
 
         model = self._get_model()
         pairs = [(query, chunk.text) for chunk in candidates]
-        raw_scores = model.predict(pairs)
+        raw_scores = model.predict(pairs, show_progress_bar=False)
+
+        activation = getattr(model, "activation_fn", None)
+        already_sigmoid = activation is not None and "sigmoid" in type(activation).__name__.lower()
 
         reranked: list[RetrievedChunk] = []
         for chunk, raw in zip(candidates, raw_scores, strict=True):
-            norm_score = round(_sigmoid(float(raw)), 6)
+            val = float(raw)
+            norm_score = round(
+                max(0.0, min(1.0, val)) if already_sigmoid else _sigmoid(val),
+                6,
+            )
             updated = chunk.model_copy()
             updated.rerank_score = norm_score
             updated.score = norm_score

@@ -13,7 +13,7 @@ from app.generation.rewriter import ConversationMemory, QueryRewriter
 from app.llm.base import BaseLLM
 from app.retrieval.hybrid import HybridRetriever
 from app.schemas.qa import AskRequest, AskResponse, ChatTurn, Citation, StageLatency
-from app.schemas.retrieval import RetrievedChunk
+from app.schemas.retrieval import RetrievalResult, RetrievedChunk
 
 logger = get_logger("app.generation.rag")
 
@@ -171,7 +171,7 @@ class RAGService:
         return AskResponse(
             answer=cleaned_answer,
             citations=citations,
-            confidence=round(top_score, 4),
+            confidence=round(min(1.0, max(0.0, top_score)), 4),
             abstained=abstained,
             rewritten_query=rewritten_query,
             latency_ms=total_ms,
@@ -186,6 +186,13 @@ class RAGService:
 
     async def ask(self, request: AskRequest, rewritten_query: str | None = None) -> AskResponse:
         """Execute synchronous grounded Q&A with guardrails, rewriting, and abstention."""
+        response, _retrieval = await self.ask_with_context(request, rewritten_query=rewritten_query)
+        return response
+
+    async def ask_with_context(
+        self, request: AskRequest, rewritten_query: str | None = None
+    ) -> tuple[AskResponse, RetrievalResult]:
+        """Execute synchronous grounded Q&A and return both AskResponse and RetrievalResult."""
         t_start = time.perf_counter()
         sanitized_q = self.validate_request(request)
         query_for_retrieval, resolved_rewrite, rewrite_ms = await self._resolve_history_and_rewrite(
@@ -217,7 +224,7 @@ class RAGService:
             response = AskResponse(
                 answer=ABSTAIN_MESSAGE,
                 citations=[],
-                confidence=round(retrieval.top_rerank_score, 4),
+                confidence=round(min(1.0, max(0.0, retrieval.top_rerank_score)), 4),
                 abstained=True,
                 rewritten_query=resolved_rewrite,
                 latency_ms=total_ms,
@@ -253,7 +260,7 @@ class RAGService:
 
         if request.session_id:
             self.memory.append_turn(request.session_id, sanitized_q, response.answer)
-        return response
+        return response, retrieval
 
     async def stream_ask(
         self, request: AskRequest, rewritten_query: str | None = None
@@ -291,7 +298,7 @@ class RAGService:
             done_resp = AskResponse(
                 answer=ABSTAIN_MESSAGE,
                 citations=[],
-                confidence=round(retrieval.top_rerank_score, 4),
+                confidence=round(min(1.0, max(0.0, retrieval.top_rerank_score)), 4),
                 abstained=True,
                 rewritten_query=resolved_rewrite,
                 latency_ms=total_ms,
@@ -313,7 +320,7 @@ class RAGService:
             {
                 "rewritten_query": resolved_rewrite,
                 "candidates": [c.model_dump() for c in candidate_citations],
-                "confidence": round(retrieval.top_rerank_score, 4),
+                "confidence": round(min(1.0, max(0.0, retrieval.top_rerank_score)), 4),
             },
         )
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from app.core.config import Settings
 from app.retrieval.dense import ChromaDenseStore
 from app.retrieval.hybrid import HybridRetriever
-from app.retrieval.reranker import _sigmoid
+from app.retrieval.reranker import CrossEncoderReranker, _sigmoid
 from app.retrieval.rrf import reciprocal_rank_fusion
 from app.retrieval.sparse import BM25Retriever, tokenize
 from app.schemas.ingestion import ChunkRecord
@@ -177,3 +177,29 @@ def test_sigmoid_bounds() -> None:
     assert 0.0 < _sigmoid(-20.0) < 0.01
     assert abs(_sigmoid(0.0) - 0.5) < 1e-9
     assert 0.99 < _sigmoid(20.0) <= 1.0
+
+
+def test_cross_encoder_reranker_avoids_double_sigmoid() -> None:
+    """When SentenceTransformer CrossEncoder already uses Sigmoid, scores are not re-sigmoided."""
+
+    class Sigmoid:
+        pass
+
+    class FakeModel:
+        activation_fn = Sigmoid()
+
+        def predict(
+            self, pairs: list[tuple[str, str]], show_progress_bar: bool = False
+        ) -> list[float]:
+            return [0.002, 0.985]
+
+    reranker = CrossEncoderReranker()
+    reranker._model = FakeModel()
+    chunks = [
+        RetrievedChunk(chunk_id="c1", file="a.txt", page=1, text="irrelevant", score=0.5),
+        RetrievedChunk(chunk_id="c2", file="a.txt", page=1, text="relevant", score=0.4),
+    ]
+    out = reranker.rerank("query", chunks, top_k=2)
+    assert out[0].chunk_id == "c2"
+    assert out[0].score == 0.985
+    assert out[1].score == 0.002
