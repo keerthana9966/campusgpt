@@ -287,72 +287,74 @@ class RAGService:
     ) -> AsyncIterator[str]:
         """Yield Server-Sent Events (meta, token, done) for streaming UI answers."""
         t_start = time.perf_counter()
-        sanitized_q = self.validate_request(request)
-        query_for_retrieval, resolved_rewrite, rewrite_ms = await self._resolve_history_and_rewrite(
-            request, sanitized_q, rewritten_query
-        )
-
-        retrieval = self.retriever.retrieve(
-            query=query_for_retrieval,
-            top_k=request.top_k or self.settings.top_k,
-            filters=request.filters,
-            mode=request.mode,
-        )
-
-        candidate_citations = [
-            Citation(
-                index=idx,
-                chunk_id=c.chunk_id,
-                file=c.file,
-                page=c.page,
-                section_title=c.section_title,
-                snippet=" ".join(c.text.split())[:320],
-                score=c.score,
-            )
-            for idx, c in enumerate(retrieval.chunks, start=1)
-        ]
-
-        if self.should_abstain(retrieval.chunks, retrieval.top_rerank_score, request.mode):
-            total_ms = round((time.perf_counter() - t_start) * 1000, 2)
-            yield _sse_event("token", {"text": ABSTAIN_MESSAGE})
-            done_resp = AskResponse(
-                answer=ABSTAIN_MESSAGE,
-                citations=[],
-                confidence=round(min(1.0, max(0.0, retrieval.top_rerank_score)), 4),
-                abstained=True,
-                rewritten_query=resolved_rewrite,
-                latency_ms=total_ms,
-                stage_latencies=StageLatency(
-                    rewrite_ms=rewrite_ms,
-                    retrieve_ms=retrieval.retrieve_ms,
-                    rerank_ms=retrieval.rerank_ms,
-                    generate_ms=0.0,
-                    total_ms=total_ms,
-                ),
-            )
-            if request.session_id:
-                self.memory.append_turn(request.session_id, sanitized_q, done_resp.answer)
-            yield _sse_event("done", done_resp.model_dump())
-            return
-
-        yield _sse_event(
-            "meta",
-            {
-                "rewritten_query": resolved_rewrite,
-                "candidates": [c.model_dump() for c in candidate_citations],
-                "confidence": round(min(1.0, max(0.0, retrieval.top_rerank_score)), 4),
-            },
-        )
-
-        t_gen = time.perf_counter()
-        user_prompt = build_user_prompt(
-            sanitized_q,
-            retrieval.chunks,
-            guardrails_enabled=self.settings.guardrails_enabled,
-        )
         collected: list[str] = []
         stream_state: dict[str, str] = {}
         try:
+            sanitized_q = self.validate_request(request)
+            (
+                query_for_retrieval,
+                resolved_rewrite,
+                rewrite_ms,
+            ) = await self._resolve_history_and_rewrite(request, sanitized_q, rewritten_query)
+
+            retrieval = self.retriever.retrieve(
+                query=query_for_retrieval,
+                top_k=request.top_k or self.settings.top_k,
+                filters=request.filters,
+                mode=request.mode,
+            )
+
+            candidate_citations = [
+                Citation(
+                    index=idx,
+                    chunk_id=c.chunk_id,
+                    file=c.file,
+                    page=c.page,
+                    section_title=c.section_title,
+                    snippet=" ".join(c.text.split())[:320],
+                    score=c.score,
+                )
+                for idx, c in enumerate(retrieval.chunks, start=1)
+            ]
+
+            if self.should_abstain(retrieval.chunks, retrieval.top_rerank_score, request.mode):
+                total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+                yield _sse_event("token", {"text": ABSTAIN_MESSAGE})
+                done_resp = AskResponse(
+                    answer=ABSTAIN_MESSAGE,
+                    citations=[],
+                    confidence=round(min(1.0, max(0.0, retrieval.top_rerank_score)), 4),
+                    abstained=True,
+                    rewritten_query=resolved_rewrite,
+                    latency_ms=total_ms,
+                    stage_latencies=StageLatency(
+                        rewrite_ms=rewrite_ms,
+                        retrieve_ms=retrieval.retrieve_ms,
+                        rerank_ms=retrieval.rerank_ms,
+                        generate_ms=0.0,
+                        total_ms=total_ms,
+                    ),
+                )
+                if request.session_id:
+                    self.memory.append_turn(request.session_id, sanitized_q, done_resp.answer)
+                yield _sse_event("done", done_resp.model_dump())
+                return
+
+            yield _sse_event(
+                "meta",
+                {
+                    "rewritten_query": resolved_rewrite,
+                    "candidates": [c.model_dump() for c in candidate_citations],
+                    "confidence": round(min(1.0, max(0.0, retrieval.top_rerank_score)), 4),
+                },
+            )
+
+            t_gen = time.perf_counter()
+            user_prompt = build_user_prompt(
+                sanitized_q,
+                retrieval.chunks,
+                guardrails_enabled=self.settings.guardrails_enabled,
+            )
             stream_iter = (
                 self.llm.stream_with_meta(self.system_prompt, user_prompt, stream_state)
                 if isinstance(self.llm, ResilientLLM)
@@ -361,6 +363,26 @@ class RAGService:
             async for chunk_text in stream_iter:
                 collected.append(chunk_text)
                 yield _sse_event("token", {"text": chunk_text})
+
+            generate_ms = round((time.perf_counter() - t_gen) * 1000, 2)
+            total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+
+            final_resp = self._finalize_response(
+                raw_answer="".join(collected).strip(),
+                chunks=retrieval.chunks,
+                top_score=retrieval.top_rerank_score,
+                rewritten_query=resolved_rewrite,
+                rewrite_ms=rewrite_ms,
+                retrieve_ms=retrieval.retrieve_ms,
+                rerank_ms=retrieval.rerank_ms,
+                generate_ms=generate_ms,
+                total_ms=total_ms,
+                provider=stream_state.get("provider") or getattr(self.llm, "provider_name", None),
+                model=stream_state.get("model") or getattr(self.llm, "model", None),
+            )
+            if request.session_id:
+                self.memory.append_turn(request.session_id, sanitized_q, final_resp.answer)
+            yield _sse_event("done", final_resp.model_dump())
         except Exception as exc:
             logger.error(
                 "rag_stream_failed",
@@ -377,26 +399,6 @@ class RAGService:
                 "error",
                 {"detail": FRIENDLY_LLM_ERROR, "mid_stream": len(collected) > 0},
             )
-            return
-        generate_ms = round((time.perf_counter() - t_gen) * 1000, 2)
-        total_ms = round((time.perf_counter() - t_start) * 1000, 2)
-
-        final_resp = self._finalize_response(
-            raw_answer="".join(collected).strip(),
-            chunks=retrieval.chunks,
-            top_score=retrieval.top_rerank_score,
-            rewritten_query=resolved_rewrite,
-            rewrite_ms=rewrite_ms,
-            retrieve_ms=retrieval.retrieve_ms,
-            rerank_ms=retrieval.rerank_ms,
-            generate_ms=generate_ms,
-            total_ms=total_ms,
-            provider=stream_state.get("provider") or getattr(self.llm, "provider_name", None),
-            model=stream_state.get("model") or getattr(self.llm, "model", None),
-        )
-        if request.session_id:
-            self.memory.append_turn(request.session_id, sanitized_q, final_resp.answer)
-        yield _sse_event("done", final_resp.model_dump())
 
 
 def _sse_event(event_name: str, data: object) -> str:

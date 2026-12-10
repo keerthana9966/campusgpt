@@ -10,6 +10,7 @@ import pytest
 from app.core.config import Settings
 from app.core.deps import get_rag_service
 from app.generation.rag import FRIENDLY_LLM_ERROR, RAGService
+from app.generation.rewriter import QueryRewriter
 from app.llm.base import LLMError
 from app.llm.factory import create_llm
 from app.llm.gemini import GeminiLLM
@@ -23,7 +24,7 @@ from app.retrieval.dense import ChromaDenseStore
 from app.retrieval.hybrid import HybridRetriever
 from app.retrieval.sparse import BM25Retriever
 from app.schemas.ingestion import ChunkRecord
-from app.schemas.qa import AskRequest
+from app.schemas.qa import AskRequest, ChatTurn
 from tests.test_retrieval import DeterministicEmbedder, KeywordOverlapReranker
 
 
@@ -420,3 +421,39 @@ def test_startup_warnings_and_secret_redaction(caplog: pytest.LogCaptureFixture)
     assert res.fallback.provider_name == "groq"
     assert res.fallback.model == "llama-3.3-70b-versatile"
     assert json.dumps({"ok": True})
+
+
+async def test_query_rewriter_falls_back_to_original_on_llm_error() -> None:
+    """If query rewriting hits a transient LLMError, original question is preserved."""
+
+    class FailingRewriterLLM:
+        provider_name = "gemini"
+        model = "gemini-3.8-flash"
+
+        async def generate(self, system_prompt: str, user_prompt: str) -> str:
+            raise LLMError("503 unavailable")
+
+        async def stream(self, system_prompt: str, user_prompt: str) -> AsyncIterator[str]:
+            raise LLMError("503 unavailable")
+            yield ""  # pragma: no cover
+
+    rewriter = QueryRewriter(llm=FailingRewriterLLM(), max_turns=3)
+    out = await rewriter.rewrite(
+        "What is the fee?",
+        [ChatTurn(role="user", content="Explain condonation")],
+    )
+    assert out == "What is the fee?"
+
+    same_provider_fb = create_llm(
+        Settings(
+            _env_file=None,
+            llm_provider="gemini",
+            gemini_api_key="g-key",
+            gemini_model="gemini-3.8-flash",
+            llm_fallback_provider="gemini",
+            llm_fallback_model="gemini-3-flash-preview",
+        )
+    )
+    assert isinstance(same_provider_fb, ResilientLLM)
+    assert same_provider_fb.fallback is not None
+    assert same_provider_fb.fallback.model == "gemini-3-flash-preview"

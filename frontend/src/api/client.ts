@@ -175,7 +175,9 @@ export async function streamQuestion(
     }
 
     if (!receivedDone && !signal?.aborted) {
-      handlers.onError?.("Stream ended unexpectedly before completion.");
+      handlers.onError?.(
+        "The AI service is busy. Please try again in a moment."
+      );
     }
   } finally {
     signal?.removeEventListener("abort", onAbort);

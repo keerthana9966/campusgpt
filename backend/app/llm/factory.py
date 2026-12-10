@@ -46,12 +46,15 @@ def create_llm(settings: Settings) -> BaseLLM:
     primary = _build_adapter(settings.llm_provider, settings, max_attempts=3)
     fallback: BaseLLM | None = None
     fb_provider = settings.llm_fallback_provider.strip()
-    if fb_provider and fb_provider != settings.llm_provider:
+    fb_model = settings.llm_fallback_model.strip()
+    if fb_provider and (
+        fb_provider != settings.llm_provider or (fb_model and fb_model != primary.model)
+    ):
         try:
             fallback = _build_adapter(
                 fb_provider,
                 settings,
-                model_override=settings.llm_fallback_model.strip(),
+                model_override=fb_model,
                 max_attempts=1,
             )
         except LLMError as exc:

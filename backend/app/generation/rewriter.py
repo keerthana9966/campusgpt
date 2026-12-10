@@ -3,8 +3,12 @@
 from collections import defaultdict
 from pathlib import Path
 
+from app.core.logging import get_logger
 from app.llm.base import BaseLLM
+from app.llm.retry import redact_secrets
 from app.schemas.qa import ChatTurn
+
+logger = get_logger("app.generation.rewriter")
 
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "core" / "prompts"
 
@@ -56,9 +60,16 @@ class QueryRewriter:
             f"{turn.role.capitalize()}: {turn.content}" for turn in recent
         )
         prompt = self.prompt_template.format(history=formatted_history, question=question)
-        rewritten = await self.llm.generate(
-            "Rewrite follow-up queries into standalone search queries.",
-            prompt,
-        )
+        try:
+            rewritten = await self.llm.generate(
+                "Rewrite follow-up queries into standalone search queries.",
+                prompt,
+            )
+        except Exception as exc:
+            logger.warning(
+                "query_rewrite_failed_using_original",
+                extra={"extra_fields": {"error": redact_secrets(str(exc))}},
+            )
+            return question
         cleaned = rewritten.strip().strip('"').strip("'")
         return cleaned or question
