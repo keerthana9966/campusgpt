@@ -200,6 +200,7 @@ export default function App() {
       role: "assistant",
       content: "",
       isStreaming: true,
+      retryQuestion: trimmed,
     };
 
     setMessages((prev) => [...prev, userMsg, placeholderMsg]);
@@ -255,6 +256,8 @@ export default function App() {
                       confidence: done.confidence,
                       abstained: done.abstained,
                       rewrittenQuery: done.rewritten_query,
+                      provider: done.provider,
+                      model: done.model,
                       latencyMs: done.latency_ms,
                       stageLatencies: done.stage_latencies,
                       isStreaming: false,
@@ -279,12 +282,15 @@ export default function App() {
     } catch (err) {
       if (activeRequestIdRef.current !== requestId) return;
       if ((err as Error).name !== "AbortError") {
-        const errMsg =
+        const rawErr =
           err instanceof Error ? err.message : "Failed to get a response.";
+        const friendlyErr = rawErr.includes("exceeds maximum")
+          ? rawErr
+          : "The AI service is busy. Please try again in a moment.";
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId
-              ? { ...m, error: errMsg, isStreaming: false }
+              ? { ...m, error: friendlyErr, isStreaming: false }
               : m
           )
         );
@@ -296,6 +302,19 @@ export default function App() {
         setIsLoading(false);
       }
     }
+  };
+
+  const handleRetry = (failedMsg: ChatMessage) => {
+    const questionToRetry = failedMsg.retryQuestion;
+    if (!questionToRetry || isLoading) return;
+    setMessages((prev) => {
+      const idx = prev.findIndex((m) => m.id === failedMsg.id);
+      if (idx === -1) return prev;
+      const startRemove =
+        idx > 0 && prev[idx - 1].role === "user" ? idx - 1 : idx;
+      return [...prev.slice(0, startRemove), ...prev.slice(idx + 1)];
+    });
+    void sendQuestion(questionToRetry);
   };
 
   return (
@@ -420,6 +439,7 @@ export default function App() {
                     key={msg.id}
                     message={msg}
                     onSelectCitation={setActiveCitation}
+                    onRetry={handleRetry}
                   />
                 ))
               )}

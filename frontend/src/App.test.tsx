@@ -256,4 +256,88 @@ describe("CampusGPT UI: New Chat, Stop generating, and Document Deletion", () =>
       (screen.getByLabelText(/Filter by document/i) as HTMLSelectElement).value
     ).toBe("");
   });
+
+  it("shows friendly error with Retry button on stream error and displays provider/model after retry", async () => {
+    const user = userEvent.setup();
+    let askCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(
+            JSON.stringify({
+              status: "ok",
+              app_name: "CampusGPT",
+              environment: "test",
+              version: "0.1.0",
+              llm_provider: "gemini",
+              guardrails_enabled: true,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith("/documents")) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.endsWith("/ask/stream")) {
+          askCount += 1;
+          if (askCount === 1) {
+            return new Response(
+              JSON.stringify({ detail: "503 high demand raw error" }),
+              { status: 503 }
+            );
+          }
+          const encoder = new TextEncoder();
+          const sse =
+            `event: token\ndata: ${JSON.stringify({ text: "Minimum attendance is 75% [1]" })}\n\n` +
+            `event: done\ndata: ${JSON.stringify({
+              answer: "Minimum attendance is 75% [1]",
+              citations: [],
+              confidence: 0.9,
+              abstained: false,
+              provider: "groq",
+              model: "llama-3.1-8b-instant",
+              latency_ms: 42,
+              stage_latencies: {
+                rewrite_ms: 0,
+                retrieve_ms: 10,
+                rerank_ms: 12,
+                generate_ms: 20,
+                total_ms: 42,
+              },
+            })}\n\n`;
+          return new Response(encoder.encode(sse), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    render(<App />);
+    await user.type(
+      screen.getByPlaceholderText(/Ask a question/i),
+      "What is minimum attendance?"
+    );
+    await user.click(screen.getByRole("button", { name: /Ask/i }));
+
+    expect(
+      await screen.findByText(
+        "The AI service is busy. Please try again in a moment."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/503 high demand/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Retry/i }));
+
+    expect(
+      await screen.findByText(/Minimum attendance is 75%/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/groq · llama-3\.1-8b-instant/i)
+    ).toBeInTheDocument();
+  });
 });

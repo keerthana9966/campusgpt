@@ -22,6 +22,8 @@ export interface AskResponse {
   confidence: number;
   abstained: boolean;
   rewritten_query?: string | null;
+  provider?: string | null;
+  model?: string | null;
   latency_ms: number;
   stage_latencies: StageLatency;
 }
@@ -40,10 +42,13 @@ export interface ChatMessage {
   confidence?: number;
   abstained?: boolean;
   rewrittenQuery?: string | null;
+  provider?: string | null;
+  model?: string | null;
   latencyMs?: number;
   stageLatencies?: StageLatency;
   isStreaming?: boolean;
   error?: string;
+  retryQuestion?: string;
 }
 
 export interface DocumentInfo {

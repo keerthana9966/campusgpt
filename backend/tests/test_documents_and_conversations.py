@@ -291,4 +291,5 @@ async def test_stream_ask_emits_error_event_on_llm_failure(tmp_path: Path) -> No
         )
         assert resp.status_code == 200
         assert "event: error" in resp.text
-        assert "upstream stream failure" in resp.text
+        assert "The AI service is busy. Please try again in a moment." in resp.text
+        assert "upstream stream failure" not in resp.text

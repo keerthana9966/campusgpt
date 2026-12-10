@@ -11,6 +11,8 @@ from app.core.security import sanitize_untrusted_text, validate_user_query
 from app.generation.citation import build_citations
 from app.generation.rewriter import ConversationMemory, QueryRewriter
 from app.llm.base import BaseLLM
+from app.llm.resilient import ResilientLLM
+from app.llm.retry import redact_secrets
 from app.retrieval.hybrid import HybridRetriever
 from app.schemas.qa import AskRequest, AskResponse, ChatTurn, Citation, StageLatency
 from app.schemas.retrieval import RetrievalResult, RetrievedChunk
@@ -18,6 +20,7 @@ from app.schemas.retrieval import RetrievalResult, RetrievedChunk
 logger = get_logger("app.generation.rag")
 
 ABSTAIN_MESSAGE = "I couldn't find this in the provided documents."
+FRIENDLY_LLM_ERROR = "The AI service is busy. Please try again in a moment."
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "core" / "prompts"
 
 
@@ -135,6 +138,8 @@ class RAGService:
         rerank_ms: float,
         generate_ms: float,
         total_ms: float,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> AskResponse:
         """Validate citations, detect abstention, and build AskResponse."""
         abstained = _is_abstention_text(raw_answer)
@@ -160,6 +165,8 @@ class RAGService:
                     "abstained": abstained,
                     "citations": len(citations),
                     "confidence": round(top_score, 4),
+                    "provider": provider,
+                    "model": model,
                     "rewrite_ms": rewrite_ms,
                     "retrieve_ms": retrieve_ms,
                     "rerank_ms": rerank_ms,
@@ -174,6 +181,8 @@ class RAGService:
             confidence=round(min(1.0, max(0.0, top_score)), 4),
             abstained=abstained,
             rewritten_query=rewritten_query,
+            provider=provider,
+            model=model,
             latency_ms=total_ms,
             stage_latencies=StageLatency(
                 rewrite_ms=rewrite_ms,
@@ -243,7 +252,16 @@ class RAGService:
                 retrieval.chunks,
                 guardrails_enabled=self.settings.guardrails_enabled,
             )
-            raw_answer = await self.llm.generate(self.system_prompt, user_prompt)
+            used_provider: str | None = None
+            used_model: str | None = None
+            if isinstance(self.llm, ResilientLLM):
+                raw_answer, used_provider, used_model = await self.llm.generate_with_meta(
+                    self.system_prompt, user_prompt
+                )
+            else:
+                raw_answer = await self.llm.generate(self.system_prompt, user_prompt)
+                used_provider = getattr(self.llm, "provider_name", None)
+                used_model = getattr(self.llm, "model", None)
             generate_ms = round((time.perf_counter() - t_gen) * 1000, 2)
             total_ms = round((time.perf_counter() - t_start) * 1000, 2)
             response = self._finalize_response(
@@ -256,6 +274,8 @@ class RAGService:
                 rerank_ms=retrieval.rerank_ms,
                 generate_ms=generate_ms,
                 total_ms=total_ms,
+                provider=used_provider,
+                model=used_model,
             )
 
         if request.session_id:
@@ -331,13 +351,32 @@ class RAGService:
             guardrails_enabled=self.settings.guardrails_enabled,
         )
         collected: list[str] = []
+        stream_state: dict[str, str] = {}
         try:
-            async for chunk_text in self.llm.stream(self.system_prompt, user_prompt):
+            stream_iter = (
+                self.llm.stream_with_meta(self.system_prompt, user_prompt, stream_state)
+                if isinstance(self.llm, ResilientLLM)
+                else self.llm.stream(self.system_prompt, user_prompt)
+            )
+            async for chunk_text in stream_iter:
                 collected.append(chunk_text)
                 yield _sse_event("token", {"text": chunk_text})
         except Exception as exc:
-            logger.exception("rag_stream_failed", extra={"extra_fields": {"error": str(exc)}})
-            yield _sse_event("error", {"detail": str(exc)})
+            logger.error(
+                "rag_stream_failed",
+                extra={
+                    "extra_fields": {
+                        "error": redact_secrets(str(exc)),
+                        "mid_stream": len(collected) > 0,
+                        "provider": stream_state.get("provider")
+                        or getattr(self.llm, "provider_name", None),
+                    }
+                },
+            )
+            yield _sse_event(
+                "error",
+                {"detail": FRIENDLY_LLM_ERROR, "mid_stream": len(collected) > 0},
+            )
             return
         generate_ms = round((time.perf_counter() - t_gen) * 1000, 2)
         total_ms = round((time.perf_counter() - t_start) * 1000, 2)
@@ -352,6 +391,8 @@ class RAGService:
             rerank_ms=retrieval.rerank_ms,
             generate_ms=generate_ms,
             total_ms=total_ms,
+            provider=stream_state.get("provider") or getattr(self.llm, "provider_name", None),
+            model=stream_state.get("model") or getattr(self.llm, "model", None),
         )
         if request.session_id:
             self.memory.append_turn(request.session_id, sanitized_q, final_resp.answer)

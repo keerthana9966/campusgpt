@@ -1,9 +1,18 @@
-import { AlertTriangle, Bot, Clock, ShieldAlert, User } from "lucide-react";
+import {
+  AlertTriangle,
+  Bot,
+  Clock,
+  Cpu,
+  RotateCcw,
+  ShieldAlert,
+  User,
+} from "lucide-react";
 import type { ChatMessage, Citation } from "../types";
 
 interface MessageBubbleProps {
   message: ChatMessage;
   onSelectCitation: (citation: Citation) => void;
+  onRetry?: (message: ChatMessage) => void;
 }
 
 const CITATION_REGEX = /(\[\d+(?:\s*,\s*\d+)*\])/g;
@@ -11,6 +20,7 @@ const CITATION_REGEX = /(\[\d+(?:\s*,\s*\d+)*\])/g;
 export function MessageBubble({
   message,
   onSelectCitation,
+  onRetry,
 }: MessageBubbleProps) {
   const isUser = message.role === "user";
   const allCitations =
@@ -100,9 +110,28 @@ export function MessageBubble({
           }`}
         >
           {message.error ? (
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-              <span>{message.error}</span>
+            <div className="space-y-2">
+              {message.content && (
+                <div className="whitespace-pre-wrap border-b border-rose-200 pb-2 text-slate-700">
+                  {renderContentWithChips(message.content)}
+                </div>
+              )}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span>{message.error}</span>
+                </div>
+                {onRetry && message.retryQuestion && (
+                  <button
+                    type="button"
+                    onClick={() => onRetry(message)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 transition hover:bg-rose-100"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Retry
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <>
@@ -155,6 +184,14 @@ export function MessageBubble({
               >
                 <Clock className="h-3 w-3" />
                 {message.latencyMs.toFixed(0)} ms
+              </span>
+            )}
+
+            {message.provider && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                <Cpu className="h-3 w-3 text-slate-400" />
+                {message.provider}
+                {message.model ? ` · ${message.model}` : ""}
               </span>
             )}
           </div>

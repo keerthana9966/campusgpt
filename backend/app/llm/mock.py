@@ -9,7 +9,14 @@ _CHUNK_HEADER_RE = re.compile(r"\[(\d+)\]\s+([^\n]+)\n(.*?)(?=\n\[\d+\]|\Z)", re
 class MockLLM:
     """Offline mock LLM that extracts grounded sentences with valid [n] citations."""
 
-    def __init__(self, canned_response: str | None = None) -> None:
+    def __init__(
+        self,
+        canned_response: str | None = None,
+        model: str = "mock-rag-v1",
+        provider_name: str = "mock",
+    ) -> None:
+        self.provider_name = provider_name
+        self.model = model
         self.canned_response = canned_response
         self.calls: list[tuple[str, str]] = []
 

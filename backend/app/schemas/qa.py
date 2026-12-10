@@ -55,5 +55,7 @@ class AskResponse(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     abstained: bool = False
     rewritten_query: str | None = None
+    provider: str | None = None
+    model: str | None = None
     latency_ms: float = Field(ge=0.0)
     stage_latencies: StageLatency = Field(default_factory=StageLatency)

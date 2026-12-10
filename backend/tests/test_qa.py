@@ -17,6 +17,7 @@ from app.llm.gemini import GeminiLLM
 from app.llm.groq import GroqLLM
 from app.llm.mock import MockLLM
 from app.llm.ollama import OllamaLLM
+from app.llm.resilient import ResilientLLM
 from app.main import create_app
 from app.retrieval.dense import ChromaDenseStore
 from app.retrieval.hybrid import HybridRetriever
@@ -135,7 +136,9 @@ async def test_llm_adapters_via_mock_transport() -> None:
     assert await ollama.generate("sys", "user") == "Ollama answer"
     assert "".join([tok async for tok in ollama.stream("sys", "user")]) == "Qwen local"
 
-    assert isinstance(create_llm(Settings(_env_file=None, llm_provider="mock")), MockLLM)
+    created = create_llm(Settings(_env_file=None, llm_provider="mock"))
+    assert isinstance(created, ResilientLLM)
+    assert isinstance(created.primary, MockLLM)
 
 
 async def test_ingest_then_ask_and_stream_integration(tmp_path: Path) -> None:

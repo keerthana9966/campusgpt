@@ -11,6 +11,9 @@ class LLMError(RuntimeError):
 class BaseLLM(Protocol):
     """Abstract interface implemented by all CampusGPT LLM adapters."""
 
+    provider_name: str
+    model: str
+
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
         """Return a complete text completion."""
         ...

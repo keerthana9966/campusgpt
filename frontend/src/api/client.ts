@@ -113,6 +113,9 @@ export async function streamQuestion(
   });
 
   if (!res.ok) {
+    if (res.status === 429 || res.status >= 500) {
+      throw new Error("The AI service is busy. Please try again in a moment.");
+    }
     const errBody = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(errBody.detail ?? `Request failed (${res.status})`);
   }

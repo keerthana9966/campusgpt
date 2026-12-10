@@ -1,5 +1,6 @@
 """FastAPI application entrypoint and middleware configuration."""
 
+import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -14,7 +15,35 @@ from app.api.ingest import router as ingest_router
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger, request_id_ctx
 from app.core.security import GuardrailError, SlidingWindowRateLimiter
+from app.generation.rag import FRIENDLY_LLM_ERROR
 from app.llm.base import LLMError
+from app.llm.retry import redact_secrets
+
+
+def validate_startup_config(settings: Settings, logger: logging.Logger) -> None:
+    """Emit startup warnings when Gemini configuration looks missing or invalid."""
+    uses_gemini = (
+        settings.llm_provider == "gemini"
+        or settings.llm_fallback_provider == "gemini"
+        or settings.app_env != "test"
+    )
+    if uses_gemini and not settings.gemini_api_key.strip():
+        logger.warning(
+            "GEMINI_API_KEY is empty; Gemini requests will fail until configured.",
+            extra={"extra_fields": {"issue": "GEMINI_API_KEY is empty"}},
+        )
+    model_lower = settings.gemini_model.lower()
+    if any(bad in model_lower for bad in ("tts", "image", "=")):
+        logger.warning(
+            "GEMINI_MODEL '%s' appears invalid for text generation (contains tts, image, or =).",
+            settings.gemini_model,
+            extra={
+                "extra_fields": {
+                    "issue": "GEMINI_MODEL appears invalid for text generation",
+                    "gemini_model": settings.gemini_model,
+                }
+            },
+        )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -22,6 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or get_settings()
     configure_logging(resolved_settings.log_level)
     logger = get_logger("app.main")
+    validate_startup_config(resolved_settings, logger)
 
     app = FastAPI(
         title=resolved_settings.app_name,
@@ -50,9 +80,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(LLMError)
     async def llm_exception_handler(request: Request, exc: LLMError) -> JSONResponse:
+        logger.error(
+            "llm_endpoint_failed",
+            extra={
+                "extra_fields": {
+                    "path": request.url.path,
+                    "error": redact_secrets(str(exc)),
+                }
+            },
+        )
         return JSONResponse(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            content={"detail": str(exc)},
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": FRIENDLY_LLM_ERROR},
         )
 
     @app.middleware("http")

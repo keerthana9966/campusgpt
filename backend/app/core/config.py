@@ -25,8 +25,10 @@ class Settings(BaseSettings):
 
     # LLM Provider
     llm_provider: Literal["gemini", "groq", "ollama", "mock"] = "gemini"
+    llm_fallback_provider: Literal["", "gemini", "groq", "ollama", "mock"] = ""
+    llm_fallback_model: str = ""
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-2.5-flash"
     groq_api_key: str = ""
     groq_model: str = "llama-3.1-8b-instant"
     ollama_base_url: str = "http://localhost:11434"
