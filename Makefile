@@ -1,4 +1,4 @@
-.PHONY: install lint typecheck test run-backend run-frontend ingest eval docker-up
+.PHONY: install lint typecheck test run-backend run-frontend ingest delete-doc reset-index eval docker-up
 
 PYTHON ?= python3
 BACKEND_DIR = backend
@@ -25,6 +25,13 @@ run-frontend:
 
 ingest:
 	cd $(BACKEND_DIR) && $(PYTHON) -m app.ingestion.cli --dir ../data/raw
+
+delete-doc:
+	@test -n "$(FILE)" || (echo "Usage: make delete-doc FILE=<filename_or_document_id>" && exit 1)
+	cd $(BACKEND_DIR) && $(PYTHON) -m app.ingestion.cli --delete "$(FILE)"
+
+reset-index:
+	cd $(BACKEND_DIR) && $(PYTHON) -m app.ingestion.cli --reset --yes
 
 eval:
 	$(PYTHON) eval/run_eval.py

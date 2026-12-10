@@ -2,6 +2,7 @@ import type {
   AskResponse,
   ChatTurn,
   Citation,
+  DeleteDocumentResponse,
   DocumentInfo,
   HealthStatus,
   IngestResponse,
@@ -23,8 +24,34 @@ export async function fetchDocuments(): Promise<DocumentInfo[]> {
   if (!res.ok) {
     throw new Error(`Failed to fetch documents (${res.status})`);
   }
-  const data = (await res.json()) as { documents: DocumentInfo[] };
-  return data.documents;
+  const data = (await res.json()) as
+    | DocumentInfo[]
+    | { documents: DocumentInfo[] };
+  return Array.isArray(data) ? data : data.documents;
+}
+
+export async function deleteDocument(
+  documentId: string
+): Promise<DeleteDocumentResponse> {
+  const res = await fetch(
+    `${API_BASE_URL}/documents/${encodeURIComponent(documentId)}`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(detail.detail ?? `Delete failed (${res.status})`);
+  }
+  return res.json() as Promise<DeleteDocumentResponse>;
+}
+
+export async function resetConversation(conversationId: string): Promise<void> {
+  const res = await fetch(
+    `${API_BASE_URL}/conversations/${encodeURIComponent(conversationId)}/reset`,
+    { method: "POST" }
+  );
+  if (!res.ok) {
+    throw new Error(`Conversation reset failed (${res.status})`);
+  }
 }
 
 export async function uploadDocuments(
@@ -57,6 +84,7 @@ export interface StreamHandlers {
   }) => void;
   onToken?: (text: string) => void;
   onDone?: (payload: AskResponse) => void;
+  onError?: (detail: string) => void;
 }
 
 export async function streamQuestion(
@@ -93,39 +121,60 @@ export async function streamQuestion(
   }
 
   const reader = res.body.getReader();
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
   const decoder = new TextDecoder();
   let buffer = "";
+  let receivedDone = false;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      if (signal?.aborted) return;
+      const { done, value } = await reader.read();
+      if (signal?.aborted) return;
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    const frames = buffer.split("\n\n");
-    buffer = frames.pop() ?? "";
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() ?? "";
 
-    for (const frame of frames) {
-      if (!frame.trim()) continue;
-      let eventType = "message";
-      let dataLines: string[] = [];
+      for (const frame of frames) {
+        if (signal?.aborted) return;
+        if (!frame.trim()) continue;
+        let eventType = "message";
+        const dataLines: string[] = [];
 
-      for (const line of frame.split("\n")) {
-        if (line.startsWith("event:")) {
-          eventType = line.slice("event:".length).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice("data:".length).trim());
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventType = line.slice("event:".length).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice("data:".length).trim());
+          }
+        }
+
+        if (!dataLines.length) continue;
+        const parsed = JSON.parse(dataLines.join("\n"));
+        if (eventType === "meta") {
+          handlers.onMeta?.(parsed);
+        } else if (eventType === "token") {
+          handlers.onToken?.(String(parsed.text ?? ""));
+        } else if (eventType === "done") {
+          receivedDone = true;
+          handlers.onDone?.(parsed as AskResponse);
+        } else if (eventType === "error") {
+          receivedDone = true;
+          handlers.onError?.(String(parsed.detail ?? "Streaming failed."));
         }
       }
-
-      if (!dataLines.length) continue;
-      const parsed = JSON.parse(dataLines.join("\n"));
-      if (eventType === "meta") {
-        handlers.onMeta?.(parsed);
-      } else if (eventType === "token") {
-        handlers.onToken?.(String(parsed.text ?? ""));
-      } else if (eventType === "done") {
-        handlers.onDone?.(parsed as AskResponse);
-      }
     }
+
+    if (!receivedDone && !signal?.aborted) {
+      handlers.onError?.("Stream ended unexpectedly before completion.");
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
 }

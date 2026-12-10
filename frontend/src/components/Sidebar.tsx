@@ -1,10 +1,12 @@
 import { useRef, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   FileText,
   Filter,
   FolderOpen,
   Loader2,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
@@ -16,8 +18,10 @@ interface SidebarProps {
   documents: DocumentInfo[];
   sourcesUsed: Citation[];
   selectedFileFilter: string;
+  deletingDocId: string | null;
   onSelectFileFilter: (file: string) => void;
   onUpload: (files: File[]) => Promise<IngestResponse>;
+  onDeleteDocument: (doc: DocumentInfo) => Promise<void>;
   onSelectCitation: (citation: Citation) => void;
 }
 
@@ -27,14 +31,17 @@ export function Sidebar({
   documents,
   sourcesUsed,
   selectedFileFilter,
+  deletingDocId,
   onSelectFileFilter,
   onUpload,
+  onDeleteDocument,
   onSelectCitation,
 }: SidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [confirmDoc, setConfirmDoc] = useState<DocumentInfo | null>(null);
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -54,6 +61,13 @@ export function Sidebar({
         fileInputRef.current.value = "";
       }
     }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDoc) return;
+    const target = confirmDoc;
+    setConfirmDoc(null);
+    await onDeleteDocument(target);
   };
 
   return (
@@ -141,14 +155,15 @@ export function Sidebar({
               <div className="flex items-center gap-1.5">
                 <Filter className="h-3.5 w-3.5 text-slate-400" />
                 <select
+                  aria-label="Filter by document"
                   value={selectedFileFilter}
                   onChange={(e) => onSelectFileFilter(e.target.value)}
                   className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none"
                 >
                   <option value="">All documents</option>
                   {documents.map((doc) => (
-                    <option key={doc.file} value={doc.file}>
-                      {doc.file} ({doc.chunk_count} chunks)
+                    <option key={doc.id} value={doc.file_name}>
+                      {doc.file_name} ({doc.chunk_count} chunks)
                     </option>
                   ))}
                 </select>
@@ -162,19 +177,41 @@ export function Sidebar({
                   <code>make ingest</code>.
                 </li>
               ) : (
-                documents.map((doc) => (
-                  <li
-                    key={doc.file}
-                    className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-2 text-xs"
-                  >
-                    <span className="truncate font-medium text-slate-700">
-                      {doc.file}
-                    </span>
-                    <span className="ml-2 shrink-0 rounded bg-white px-1.5 py-0.5 text-[11px] text-slate-500 ring-1 ring-slate-200">
-                      {doc.chunk_count}
-                    </span>
-                  </li>
-                ))
+                documents.map((doc) => {
+                  const isDeleting = deletingDocId === doc.id;
+                  return (
+                    <li
+                      key={doc.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-2 text-xs"
+                    >
+                      <span
+                        className="min-w-0 flex-1 truncate font-medium text-slate-700"
+                        title={doc.file_name}
+                      >
+                        {doc.file_name}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-slate-500 ring-1 ring-slate-200">
+                          {doc.chunk_count}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={deletingDocId !== null}
+                          onClick={() => setConfirmDoc(doc)}
+                          aria-label={`Delete ${doc.file_name}`}
+                          title={`Delete ${doc.file_name}`}
+                          className="rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-600" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })
               )}
             </ul>
           </section>
@@ -217,6 +254,53 @@ export function Sidebar({
           </section>
         </div>
       </aside>
+
+      {/* Delete Confirmation Modal */}
+      {confirmDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm document deletion"
+          onClick={() => setConfirmDoc(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Delete Document
+                </h3>
+                <p className="text-sm text-slate-600">
+                  Remove {confirmDoc.file_name} and its {confirmDoc.chunk_count}{" "}
+                  chunks? This cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDoc(null)}
+                className="rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

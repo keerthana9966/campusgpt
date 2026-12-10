@@ -189,8 +189,12 @@ async def test_post_ingest_endpoint_and_directory_cli(tmp_path: Path) -> None:
 
         docs_resp = await client.get("/documents")
         assert docs_resp.status_code == 200
-        assert docs_resp.json()["documents"][0]["file"] == "sample.txt"
-        assert docs_resp.json()["documents"][0]["chunk_count"] == 1
+        docs_list = docs_resp.json()
+        assert len(docs_list) == 1
+        assert docs_list[0]["file_name"] == "sample.txt"
+        assert docs_list[0]["chunk_count"] == 1
+        assert docs_list[0]["id"]
+        assert docs_list[0]["ingested_at"]
 
         bad_resp = await client.post(
             "/ingest",

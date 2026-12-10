@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 from typing import Protocol
 
-from app.schemas.ingestion import ChunkRecord
+from app.schemas.ingestion import ChunkRecord, DocumentSummary
 
 
 class ChunkSink(Protocol):
@@ -28,8 +28,20 @@ class ChunkSink(Protocol):
         """Return persisted chunks, optionally filtered by filename."""
         ...
 
-    def list_documents(self) -> list[dict[str, str | int]]:
-        """Return summary metadata (file, file_hash, chunk_count) for ingested documents."""
+    def get_document_by_id(self, document_id: str) -> DocumentSummary | None:
+        """Look up document metadata by its stable document_id (file_hash)."""
+        ...
+
+    def delete_document_by_id(self, document_id: str) -> int:
+        """Delete all chunks and manifest rows for document_id; return chunks removed."""
+        ...
+
+    def clear_all(self) -> tuple[int, int]:
+        """Remove all documents and chunks from SQLite; return (docs_removed, chunks_removed)."""
+        ...
+
+    def list_documents(self) -> list[DocumentSummary]:
+        """Return summary metadata (id, file_name, chunk_count, ingested_at) for documents."""
         ...
 
 
@@ -158,22 +170,69 @@ class SQLiteChunkStore:
             for row in rows
         ]
 
-    def list_documents(self) -> list[dict[str, str | int]]:
+    def get_document_by_id(self, document_id: str) -> DocumentSummary | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT f.file, f.file_hash, f.updated_at, COUNT(c.chunk_id) AS chunk_count
+                FROM ingested_files f
+                LEFT JOIN chunks c ON f.file = c.file
+                WHERE f.file_hash = ?
+                GROUP BY f.file, f.file_hash, f.updated_at
+                """,
+                (document_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return DocumentSummary(
+            id=str(row["file_hash"]),
+            file_name=str(row["file"]),
+            chunk_count=int(row["chunk_count"]),
+            ingested_at=str(row["updated_at"]),
+        )
+
+    def delete_document_by_id(self, document_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT file FROM ingested_files WHERE file_hash = ?",
+                (document_id,),
+            ).fetchone()
+            if not row:
+                return 0
+            filename = str(row["file"])
+            cursor = conn.execute(
+                "DELETE FROM chunks WHERE file_hash = ? OR file = ?",
+                (document_id, filename),
+            )
+            conn.execute(
+                "DELETE FROM ingested_files WHERE file_hash = ? OR file = ?",
+                (document_id, filename),
+            )
+            return int(cursor.rowcount)
+
+    def clear_all(self) -> tuple[int, int]:
+        with self._connect() as conn:
+            docs_cur = conn.execute("DELETE FROM ingested_files")
+            chunks_cur = conn.execute("DELETE FROM chunks")
+            return int(docs_cur.rowcount), int(chunks_cur.rowcount)
+
+    def list_documents(self) -> list[DocumentSummary]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT f.file, f.file_hash, COUNT(c.chunk_id) AS chunk_count
+                SELECT f.file, f.file_hash, f.updated_at, COUNT(c.chunk_id) AS chunk_count
                 FROM ingested_files f
                 LEFT JOIN chunks c ON f.file = c.file
-                GROUP BY f.file, f.file_hash
+                GROUP BY f.file, f.file_hash, f.updated_at
                 ORDER BY f.file
                 """
             ).fetchall()
         return [
-            {
-                "file": str(row["file"]),
-                "file_hash": str(row["file_hash"]),
-                "chunk_count": int(row["chunk_count"]),
-            }
+            DocumentSummary(
+                id=str(row["file_hash"]),
+                file_name=str(row["file"]),
+                chunk_count=int(row["chunk_count"]),
+                ingested_at=str(row["updated_at"]),
+            )
             for row in rows
         ]

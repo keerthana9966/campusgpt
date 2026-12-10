@@ -76,13 +76,22 @@ class BM25Retriever:
 
         raw_scores = self._bm25.get_scores(query_tokens)
         scored_indices: list[tuple[int, float]] = []
+        small_corpus = len(self._chunks) <= 3
+        query_token_set = set(query_tokens)
         for idx, score in enumerate(raw_scores):
-            if score <= 0.0:
-                continue
             chunk = self._chunks[idx]
             if not _matches_filter(chunk, filters):
                 continue
-            scored_indices.append((idx, float(score)))
+            final_score = float(score)
+            if final_score <= 0.0:
+                if not small_corpus:
+                    continue
+                overlap = len(query_token_set & set(self._tokenized_corpus[idx]))
+                if overlap == 0:
+                    continue
+                # BM25Okapi yields <= 0 IDF when a term appears in >= N/2 chunks on tiny corpora.
+                final_score = overlap / max(1, len(query_token_set))
+            scored_indices.append((idx, final_score))
 
         scored_indices.sort(key=lambda pair: pair[1], reverse=True)
         results: list[RetrievedChunk] = []

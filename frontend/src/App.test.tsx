@@ -1,0 +1,259 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+
+function createControllableStream() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  const encoder = new TextEncoder();
+  return {
+    stream,
+    pushEvent(event: string, data: unknown) {
+      controller.enqueue(
+        encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+      );
+    },
+    close() {
+      controller.close();
+    },
+  };
+}
+
+describe("CampusGPT UI: New Chat, Stop generating, and Document Deletion", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("aborts in-flight stream on New Chat, resets backend memory, and ignores late tokens", async () => {
+    const user = userEvent.setup();
+    const controllable = createControllableStream();
+    let abortedSignal: AbortSignal | undefined;
+    const resetCalls: string[] = [];
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(
+            JSON.stringify({
+              status: "ok",
+              app_name: "CampusGPT",
+              environment: "test",
+              version: "0.1.0",
+              llm_provider: "mock",
+              guardrails_enabled: true,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith("/documents")) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.includes("/conversations/") && url.endsWith("/reset")) {
+          resetCalls.push(url);
+          return new Response(JSON.stringify({ status: "reset" }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith("/ask/stream")) {
+          abortedSignal = init?.signal as AbortSignal | undefined;
+          return new Response(controllable.stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      }
+    );
+
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    const input = screen.getByPlaceholderText(/Ask a question/i);
+    await user.type(input, "What is Keerthana's CGPA?");
+    await user.click(screen.getByRole("button", { name: /Ask/i }));
+
+    // Stream is active: Stop generating button visible & user message shown
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Stop generating/i })
+      ).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      controllable.pushEvent("token", { text: "Partial old token " });
+    });
+    expect(await screen.findByText(/Partial old token/i)).toBeInTheDocument();
+
+    // Click New Chat while stream is still pending
+    await user.click(screen.getByRole("button", { name: /New Chat/i }));
+
+    expect(abortedSignal?.aborted).toBe(true);
+    expect(resetCalls.length).toBe(1);
+    expect(
+      screen.getByText(/Ask anything about campus policies/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Partial old token/i)
+    ).not.toBeInTheDocument();
+
+    // Even if a late SSE token arrives from the aborted stream, it must NOT render
+    await act(async () => {
+      try {
+        controllable.pushEvent("token", { text: "STALE_LATE_TOKEN" });
+      } catch {
+        // stream already cancelled
+      }
+    });
+    expect(screen.queryByText(/STALE_LATE_TOKEN/i)).not.toBeInTheDocument();
+  });
+
+  it("stops generation mid-stream when Stop generating is clicked", async () => {
+    const user = userEvent.setup();
+    const controllable = createControllableStream();
+    let abortedSignal: AbortSignal | undefined;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(
+            JSON.stringify({
+              status: "ok",
+              app_name: "CampusGPT",
+              environment: "test",
+              version: "0.1.0",
+              llm_provider: "mock",
+              guardrails_enabled: true,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith("/documents")) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.endsWith("/ask/stream")) {
+          abortedSignal = init?.signal as AbortSignal | undefined;
+          return new Response(controllable.stream, { status: 200 });
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    render(<App />);
+    await user.type(
+      screen.getByPlaceholderText(/Ask a question/i),
+      "Explain attendance"
+    );
+    await user.click(screen.getByRole("button", { name: /Ask/i }));
+
+    const stopBtn = await screen.findByRole("button", {
+      name: /Stop generating/i,
+    });
+    await user.click(stopBtn);
+
+    expect(abortedSignal?.aborted).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Ask/i })).toBeInTheDocument();
+    });
+  });
+
+  it("deletes a document via confirmation dialog, clears filter, and shows toast", async () => {
+    const user = userEvent.setup();
+    let docs = [
+      {
+        id: "hash-resume",
+        file_name: "resume (1) (1).pdf",
+        chunk_count: 19,
+        ingested_at: "2026-12-10 04:40:54",
+      },
+      {
+        id: "hash-reg",
+        file_name: "regulations.pdf",
+        chunk_count: 100,
+        ingested_at: "2026-12-10 05:37:13",
+      },
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(
+            JSON.stringify({
+              status: "ok",
+              app_name: "CampusGPT",
+              environment: "test",
+              version: "0.1.0",
+              llm_provider: "mock",
+              guardrails_enabled: true,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith("/documents") && (!init || init.method !== "DELETE")) {
+          return new Response(JSON.stringify(docs), { status: 200 });
+        }
+        if (
+          url.endsWith("/documents/hash-resume") &&
+          init?.method === "DELETE"
+        ) {
+          docs = docs.filter((d) => d.id !== "hash-resume");
+          return new Response(
+            JSON.stringify({
+              status: "deleted",
+              id: "hash-resume",
+              file_name: "resume (1) (1).pdf",
+              chunks_removed: 19,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    render(<App />);
+
+    // Select the resume file in filter dropdown first
+    const select = await screen.findByLabelText(/Filter by document/i);
+    await user.selectOptions(select, "resume (1) (1).pdf");
+    expect((select as HTMLSelectElement).value).toBe("resume (1) (1).pdf");
+
+    // Click trash icon for resume (1) (1).pdf
+    await user.click(
+      screen.getByRole("button", { name: "Delete resume (1) (1).pdf" })
+    );
+
+    expect(
+      screen.getByText(
+        "Remove resume (1) (1).pdf and its 19 chunks? This cannot be undone."
+      )
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Removed resume \(1\) \(1\)\.pdf \(19 chunks\)\./i)
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("button", { name: "Delete resume (1) (1).pdf" })
+    ).not.toBeInTheDocument();
+    expect(
+      (screen.getByLabelText(/Filter by document/i) as HTMLSelectElement).value
+    ).toBe("");
+  });
+});

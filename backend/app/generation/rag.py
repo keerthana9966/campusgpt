@@ -331,9 +331,14 @@ class RAGService:
             guardrails_enabled=self.settings.guardrails_enabled,
         )
         collected: list[str] = []
-        async for chunk_text in self.llm.stream(self.system_prompt, user_prompt):
-            collected.append(chunk_text)
-            yield _sse_event("token", {"text": chunk_text})
+        try:
+            async for chunk_text in self.llm.stream(self.system_prompt, user_prompt):
+                collected.append(chunk_text)
+                yield _sse_event("token", {"text": chunk_text})
+        except Exception as exc:
+            logger.exception("rag_stream_failed", extra={"extra_fields": {"error": str(exc)}})
+            yield _sse_event("error", {"detail": str(exc)})
+            return
         generate_ms = round((time.perf_counter() - t_gen) * 1000, 2)
         total_ms = round((time.perf_counter() - t_start) * 1000, 2)
 

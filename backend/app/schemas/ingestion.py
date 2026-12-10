@@ -1,4 +1,4 @@
-"""Pydantic schemas for document ingestion and chunk representation."""
+"""Pydantic schemas for document ingestion, chunk records, and document management."""
 
 from typing import Literal
 
@@ -46,3 +46,29 @@ class IngestResponse(BaseModel):
     chunks_created: int = Field(ge=0)
     chunks_skipped: int = Field(ge=0)
     results: list[IngestedFileSummary] = Field(default_factory=list)
+
+
+class DocumentSummary(BaseModel):
+    """Canonical representation of an ingested document returned by GET /documents."""
+
+    id: str
+    file_name: str
+    chunk_count: int = Field(ge=0)
+    ingested_at: str
+
+
+class DeleteDocumentResponse(BaseModel):
+    """Response returned when deleting a single ingested document."""
+
+    status: Literal["deleted"] = "deleted"
+    id: str
+    file_name: str
+    chunks_removed: int = Field(ge=0)
+
+
+class ClearDocumentsResponse(BaseModel):
+    """Response returned when resetting the entire corpus."""
+
+    status: Literal["cleared"] = "cleared"
+    documents_removed: int = Field(ge=0)
+    chunks_removed: int = Field(ge=0)

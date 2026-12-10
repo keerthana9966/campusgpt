@@ -56,7 +56,12 @@ def get_ingestion_pipeline(
     retriever: HybridRetriever = Depends(get_retriever),
 ) -> IngestionPipeline:
     """Return an IngestionPipeline wired to synchronize dense + BM25 indexes."""
-    return IngestionPipeline(settings=settings, on_chunks_updated=retriever.sync_corpus)
+    return IngestionPipeline(
+        settings=settings,
+        on_chunks_updated=retriever.sync_corpus,
+        on_document_deleted=retriever.remove_document,
+        on_corpus_reset=retriever.reset_indexes,
+    )
 
 
 def get_llm(settings: Settings = Depends(get_settings)) -> BaseLLM:

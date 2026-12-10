@@ -53,6 +53,27 @@ class HybridRetriever:
 
         self.sparse_store.build(all_chunks)
 
+    def remove_document(
+        self,
+        document_id: str,
+        filename: str,
+        remaining_chunks: list[ChunkRecord],
+        deleted_chunks_snapshot: list[ChunkRecord] | None = None,
+    ) -> None:
+        """Remove a document from ChromaDB and rebuild BM25, rolling back Chroma on failure."""
+        self.dense_store.delete_document(document_id, filename=filename)
+        try:
+            self.sparse_store.build(remaining_chunks)
+        except Exception:
+            if deleted_chunks_snapshot:
+                self.dense_store.upsert_chunks(deleted_chunks_snapshot)
+            raise
+
+    def reset_indexes(self) -> None:
+        """Clear both ChromaDB and BM25 indexes."""
+        self.dense_store.reset()
+        self.sparse_store.build([])
+
     def retrieve(
         self,
         query: str,

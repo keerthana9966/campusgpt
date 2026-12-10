@@ -14,6 +14,7 @@ from app.api.ingest import router as ingest_router
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger, request_id_ctx
 from app.core.security import GuardrailError, SlidingWindowRateLimiter
+from app.llm.base import LLMError
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -44,6 +45,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def guardrail_exception_handler(request: Request, exc: GuardrailError) -> JSONResponse:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": str(exc)},
+        )
+
+    @app.exception_handler(LLMError)
+    async def llm_exception_handler(request: Request, exc: LLMError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
             content={"detail": str(exc)},
         )
 

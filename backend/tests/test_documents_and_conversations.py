@@ -1,0 +1,294 @@
+"""Tests for document deletion across all stores and conversation reset/isolation."""
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import httpx
+import pytest
+from app.core.config import Settings
+from app.core.deps import get_ingestion_pipeline, get_rag_service, get_retriever
+from app.generation.rag import RAGService
+from app.generation.rewriter import ConversationMemory
+from app.ingestion.pipeline import IngestionPipeline
+from app.ingestion.store import SQLiteChunkStore
+from app.llm.mock import MockLLM
+from app.main import create_app
+from app.retrieval.dense import ChromaDenseStore
+from app.retrieval.hybrid import HybridRetriever
+from app.retrieval.sparse import BM25Retriever
+from app.schemas.ingestion import ChunkRecord
+from tests.test_retrieval import DeterministicEmbedder, KeywordOverlapReranker
+
+
+def _build_test_app(
+    tmp_path: Path,
+) -> tuple[httpx.AsyncClient, HybridRetriever, IngestionPipeline, RAGService]:
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        llm_provider="mock",
+        raw_data_dir=str(tmp_path / "raw"),
+        chroma_persist_dir=str(tmp_path / "chroma"),
+        bm25_index_path=str(tmp_path / "bm25.json"),
+        rerank_abstain_threshold=0.1,
+    )
+    dense = ChromaDenseStore(
+        persist_dir=tmp_path / "chroma",
+        collection_name="doc_mgmt_test",
+        embedder=DeterministicEmbedder(),
+    )
+    sparse = BM25Retriever(index_path=tmp_path / "bm25.json")
+    retriever = HybridRetriever(
+        settings=settings,
+        dense_store=dense,
+        sparse_store=sparse,
+        reranker=KeywordOverlapReranker(),
+    )
+    store = SQLiteChunkStore(tmp_path / "chunks.db")
+    pipeline = IngestionPipeline(
+        settings=settings,
+        store=store,
+        on_chunks_updated=retriever.sync_corpus,
+        on_document_deleted=retriever.remove_document,
+        on_corpus_reset=retriever.reset_indexes,
+    )
+    memory = ConversationMemory(max_turns=3)
+    rag_service = RAGService(settings=settings, retriever=retriever, llm=MockLLM(), memory=memory)
+
+    app = create_app(settings)
+    app.dependency_overrides[get_retriever] = lambda: retriever
+    app.dependency_overrides[get_ingestion_pipeline] = lambda: pipeline
+    app.dependency_overrides[get_rag_service] = lambda: rag_service
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(transport=transport, base_url="http://testserver")
+    return client, retriever, pipeline, rag_service
+
+
+async def test_delete_single_document_purges_all_stores_and_allows_reupload(
+    tmp_path: Path,
+) -> None:
+    """Deleting one fixture doc purges Chroma, BM25, SQLite, and cached uploads cleanly."""
+    client, retriever, _pipeline, _rag = _build_test_app(tmp_path)
+    uploads_dir = tmp_path / "raw" / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    cached_upload = uploads_dir / "personal_resume.txt"
+    cached_upload.write_text("cached upload", encoding="utf-8")
+
+    resume_bytes = (
+        b"# Resume\nKeerthana achieved a CGPA of 9.45 in Computer Science and interned at Acme."
+    )
+    policy_bytes = (
+        b"# Academic Policy\nMinimum attendance required for final examinations is 75 percent."
+    )
+
+    async with client:
+        r1 = await client.post(
+            "/ingest",
+            files=[("files", ("personal_resume.txt", resume_bytes, "text/plain"))],
+        )
+        r2 = await client.post(
+            "/ingest",
+            files=[("files", ("academic_policy.txt", policy_bytes, "text/plain"))],
+        )
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+
+        docs_before = (await client.get("/documents")).json()
+        assert len(docs_before) == 2
+        resume_doc = next(d for d in docs_before if d["file_name"] == "personal_resume.txt")
+        policy_doc = next(d for d in docs_before if d["file_name"] == "academic_policy.txt")
+
+        # Delete resume by its stable id
+        del_resp = await client.delete(f"/documents/{resume_doc['id']}")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["status"] == "deleted"
+        assert del_resp.json()["file_name"] == "personal_resume.txt"
+        assert del_resp.json()["chunks_removed"] >= 1
+        assert not cached_upload.exists()
+
+        # (a) Removed from GET /documents
+        docs_after = (await client.get("/documents")).json()
+        assert [d["id"] for d in docs_after] == [policy_doc["id"]]
+
+        # (b) Gone from dense and BM25 search results
+        dense_hits = retriever.dense_store.search("Keerthana CGPA 9.45", top_k=5)
+        assert all(h.file != "personal_resume.txt" for h in dense_hits)
+        bm25_hits = retriever.sparse_store.search("Keerthana CGPA 9.45", top_k=5)
+        assert all(h.file != "personal_resume.txt" for h in bm25_hits)
+
+        # (c) Other document untouched
+        policy_dense = retriever.dense_store.search("minimum attendance 75 percent", top_k=5)
+        assert any(h.file == "academic_policy.txt" for h in policy_dense)
+        policy_bm25 = retriever.sparse_store.search("minimum attendance 75 percent", top_k=5)
+        assert any(h.file == "academic_policy.txt" for h in policy_bm25)
+
+        # (d) Re-uploading the deleted file succeeds without dedup skip
+        reupload = await client.post(
+            "/ingest",
+            files=[("files", ("personal_resume.txt", resume_bytes, "text/plain"))],
+        )
+        assert reupload.status_code == 200
+        assert reupload.json()["results"][0]["status"] == "ingested"
+        assert reupload.json()["chunks_created"] == 1
+
+        # (e) Deleting non-existent document returns 404
+        missing = await client.delete("/documents/does-not-exist-hash")
+        assert missing.status_code == 404
+
+
+async def test_clear_all_documents_requires_confirm_and_resets_stores(tmp_path: Path) -> None:
+    """DELETE /documents requires ?confirm=true and clears all stores when confirmed."""
+    client, retriever, _pipeline, _rag = _build_test_app(tmp_path)
+    async with client:
+        await client.post(
+            "/ingest",
+            files=[("files", ("doc_a.txt", b"# Doc A\nAttendance rule 75%.", "text/plain"))],
+        )
+        no_confirm = await client.delete("/documents")
+        assert no_confirm.status_code == 400
+
+        confirmed = await client.delete("/documents?confirm=true")
+        assert confirmed.status_code == 200
+        assert confirmed.json()["status"] == "cleared"
+        assert confirmed.json()["documents_removed"] == 1
+        assert (await client.get("/documents")).json() == []
+        assert retriever.dense_store.count() == 0
+        assert retriever.sparse_store.size == 0
+
+
+def test_remove_document_rolls_back_chroma_if_bm25_fails(tmp_path: Path) -> None:
+    """If BM25 rebuild fails during deletion, ChromaDB is restored to stay consistent."""
+    settings = Settings(
+        _env_file=None,
+        chroma_persist_dir=str(tmp_path / "chroma"),
+        bm25_index_path=str(tmp_path / "bm25.json"),
+    )
+    dense = ChromaDenseStore(
+        persist_dir=tmp_path / "chroma",
+        collection_name="rollback_test",
+        embedder=DeterministicEmbedder(),
+    )
+    sparse = BM25Retriever(index_path=tmp_path / "bm25.json")
+    retriever = HybridRetriever(
+        settings=settings,
+        dense_store=dense,
+        sparse_store=sparse,
+        reranker=KeywordOverlapReranker(),
+    )
+    chunk = ChunkRecord(
+        chunk_id="c1",
+        file="doc.txt",
+        page=1,
+        section_title="Rules",
+        chunk_index=0,
+        text="Policy text.",
+        token_count=3,
+        content_hash="ch1",
+        file_hash="fh1",
+    )
+    retriever.sync_corpus([chunk])
+
+    def boom(_chunks: list[ChunkRecord]) -> None:
+        raise OSError("disk full")
+
+    sparse.build = boom  # type: ignore[method-assign]
+    with pytest.raises(OSError, match="disk full"):
+        retriever.remove_document("fh1", "doc.txt", [], [chunk])
+
+    assert dense.count() == 1
+
+
+async def test_conversation_reset_and_session_isolation(tmp_path: Path) -> None:
+    """Resetting a conversation clears its memory and sessions never leak into each other."""
+    client, _retriever, _pipeline, rag = _build_test_app(tmp_path)
+    async with client:
+        await client.post(
+            "/ingest",
+            files=[
+                (
+                    "files",
+                    (
+                        "rules.txt",
+                        (
+                            b"# Attendance\n"
+                            b"Minimum attendance is 75 percent.\n"
+                            b"Condonation fee is INR 1500."
+                        ),
+                        "text/plain",
+                    ),
+                )
+            ],
+        )
+
+        # Turn 1 in session A
+        r_a1 = await client.post(
+            "/ask",
+            json={"question": "What is minimum attendance?", "session_id": "sess-a"},
+        )
+        assert r_a1.status_code == 200
+        assert len(rag.memory.get_history("sess-a")) == 2
+        assert rag.memory.get_history("sess-b") == []
+
+        # Session B starts clean (no rewritten query from session A)
+        r_b1 = await client.post(
+            "/ask",
+            json={"question": "What is the condonation fee?", "session_id": "sess-b"},
+        )
+        assert r_b1.status_code == 200
+        assert r_b1.json()["rewritten_query"] is None
+
+        # Reset session A
+        reset_resp = await client.post("/conversations/sess-a/reset")
+        assert reset_resp.status_code == 200
+        assert reset_resp.json() == {"status": "reset", "conversation_id": "sess-a"}
+        assert rag.memory.get_history("sess-a") == []
+        # Session B untouched
+        assert len(rag.memory.get_history("sess-b")) == 2
+
+
+async def test_stream_ask_emits_error_event_on_llm_failure(tmp_path: Path) -> None:
+    """Mid-stream LLM exceptions emit an SSE error event instead of silently truncating."""
+
+    class FailingStreamLLM(MockLLM):
+        async def stream(self, system_prompt: str, user_prompt: str) -> AsyncIterator[str]:
+            yield "Partial "
+            raise RuntimeError("upstream stream failure")
+
+    client, retriever, _pipeline, _rag = _build_test_app(tmp_path)
+    failing_rag = RAGService(
+        settings=Settings(
+            _env_file=None,
+            rerank_abstain_threshold=0.1,
+            chroma_persist_dir=str(tmp_path / "chroma"),
+            bm25_index_path=str(tmp_path / "bm25.json"),
+        ),
+        retriever=retriever,
+        llm=FailingStreamLLM(),
+    )
+    app = create_app(
+        Settings(
+            _env_file=None,
+            app_env="test",
+            llm_provider="mock",
+            chroma_persist_dir=str(tmp_path / "chroma"),
+            bm25_index_path=str(tmp_path / "bm25.json"),
+        )
+    )
+    app.dependency_overrides[get_rag_service] = lambda: failing_rag
+
+    async with client:
+        await client.post(
+            "/ingest",
+            files=[("files", ("rules.txt", b"# Rules\nAttendance minimum is 75%.", "text/plain"))],
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as stream_client:
+        resp = await stream_client.post(
+            "/ask/stream",
+            json={"question": "What is attendance minimum?"},
+        )
+        assert resp.status_code == 200
+        assert "event: error" in resp.text
+        assert "upstream stream failure" in resp.text

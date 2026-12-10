@@ -10,6 +10,16 @@ from app.schemas.qa import AskRequest, AskResponse
 router = APIRouter(tags=["qa"])
 
 
+@router.post("/conversations/{conversation_id}/reset", summary="Reset conversation memory")
+async def reset_conversation(
+    conversation_id: str,
+    rag_service: RAGService = Depends(get_rag_service),
+) -> dict[str, str]:
+    """Clear stored conversation turns for conversation_id."""
+    rag_service.memory.clear(conversation_id)
+    return {"status": "reset", "conversation_id": conversation_id}
+
+
 @router.post("/ask", response_model=AskResponse, summary="Ask a grounded question")
 async def ask_question(
     payload: AskRequest,

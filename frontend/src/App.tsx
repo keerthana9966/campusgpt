@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
+  CheckCircle2,
   GraduationCap,
   Menu,
   Plus,
   Send,
   ShieldCheck,
   Sparkles,
+  Square,
+  X,
 } from "lucide-react";
 import {
+  deleteDocument,
   fetchDocuments,
   fetchHealth,
+  resetConversation,
   streamQuestion,
   uploadDocuments,
 } from "./api/client";
@@ -31,6 +37,21 @@ const STARTER_QUESTIONS = [
   "What is the hostel curfew time on weekends?",
 ];
 
+function generateId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `id-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+}
+
+interface ToastState {
+  kind: "success" | "error";
+  message: string;
+}
+
 export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -38,12 +59,17 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [selectedFileFilter, setSelectedFileFilter] = useState("");
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [sessionId, setSessionId] = useState(() => crypto.randomUUID());
+  const [sessionId, setSessionId] = useState(() => generateId());
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeRequestIdRef = useRef<string | null>(null);
+  const sessionIdRef = useRef<string>(sessionId);
+  sessionIdRef.current = sessionId;
 
   const refreshDocuments = async () => {
     try {
@@ -62,8 +88,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [messages]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   const sourcesUsed = useMemo(() => {
     const map = new Map<string, Citation>();
@@ -77,11 +109,42 @@ export default function App() {
     return Array.from(map.values());
   }, [messages]);
 
-  const handleNewChat = () => {
+  const handleStopGenerating = () => {
+    activeRequestIdRef.current = null;
     abortRef.current?.abort();
-    setMessages([]);
+    abortRef.current = null;
     setIsLoading(false);
-    setSessionId(crypto.randomUUID());
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.isStreaming
+          ? {
+              ...m,
+              isStreaming: false,
+              content: m.content || "Generation stopped.",
+            }
+          : m
+      )
+    );
+  };
+
+  const handleNewChat = () => {
+    const previousSessionId = sessionIdRef.current;
+    activeRequestIdRef.current = null;
+    abortRef.current?.abort();
+    abortRef.current = null;
+
+    setMessages([]);
+    setInput("");
+    setActiveCitation(null);
+    setIsLoading(false);
+
+    const nextSessionId = generateId();
+    sessionIdRef.current = nextSessionId;
+    setSessionId(nextSessionId);
+
+    resetConversation(previousSessionId).catch(() => {
+      // Non-blocking: backend may be offline or already clean
+    });
   };
 
   const handleUpload = async (files: File[]) => {
@@ -90,9 +153,36 @@ export default function App() {
     return res;
   };
 
+  const handleDeleteDocument = async (doc: DocumentInfo) => {
+    setDeletingDocId(doc.id);
+    try {
+      const res = await deleteDocument(doc.id);
+      if (selectedFileFilter === doc.file_name) {
+        setSelectedFileFilter("");
+      }
+      await refreshDocuments();
+      setToast({
+        kind: "success",
+        message: `Removed ${res.file_name} (${res.chunks_removed} chunks).`,
+      });
+    } catch (err) {
+      setToast({
+        kind: "error",
+        message:
+          err instanceof Error ? err.message : "Failed to delete document.",
+      });
+    } finally {
+      setDeletingDocId(null);
+    }
+  };
+
   const sendQuestion = async (questionText: string) => {
     const trimmed = questionText.trim();
     if (!trimmed || isLoading) return;
+
+    const requestId = generateId();
+    activeRequestIdRef.current = requestId;
+    const currentSessionId = sessionIdRef.current;
 
     const historyTurns: ChatTurn[] = messages
       .filter((m) => !m.error && m.content)
@@ -100,11 +190,11 @@ export default function App() {
       .map((m) => ({ role: m.role, content: m.content }));
 
     const userMsg: ChatMessage = {
-      id: crypto.randomUUID(),
+      id: generateId(),
       role: "user",
       content: trimmed,
     };
-    const assistantId = crypto.randomUUID();
+    const assistantId = generateId();
     const placeholderMsg: ChatMessage = {
       id: assistantId,
       role: "assistant",
@@ -124,11 +214,12 @@ export default function App() {
         {
           question: trimmed,
           history: historyTurns,
-          sessionId,
+          sessionId: currentSessionId,
           fileFilter: selectedFileFilter || undefined,
         },
         {
           onMeta: (meta) => {
+            if (activeRequestIdRef.current !== requestId) return;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -143,6 +234,7 @@ export default function App() {
             );
           },
           onToken: (token) => {
+            if (activeRequestIdRef.current !== requestId) return;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -152,6 +244,7 @@ export default function App() {
             );
           },
           onDone: (done) => {
+            if (activeRequestIdRef.current !== requestId) return;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -170,10 +263,21 @@ export default function App() {
               )
             );
           },
+          onError: (detail) => {
+            if (activeRequestIdRef.current !== requestId) return;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, error: detail, isStreaming: false }
+                  : m
+              )
+            );
+          },
         },
         controller.signal
       );
     } catch (err) {
+      if (activeRequestIdRef.current !== requestId) return;
       if ((err as Error).name !== "AbortError") {
         const errMsg =
           err instanceof Error ? err.message : "Failed to get a response.";
@@ -186,7 +290,11 @@ export default function App() {
         );
       }
     } finally {
-      setIsLoading(false);
+      if (activeRequestIdRef.current === requestId) {
+        activeRequestIdRef.current = null;
+        abortRef.current = null;
+        setIsLoading(false);
+      }
     }
   };
 
@@ -235,6 +343,33 @@ export default function App() {
         </div>
       </header>
 
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-20 right-4 z-50 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-lg ${
+            toast.kind === "success"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : "border-rose-200 bg-rose-50 text-rose-800"
+          }`}
+        >
+          {toast.kind === "success" ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+          )}
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+            className="ml-1 rounded p-0.5 hover:bg-black/5"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main Content */}
       <div className="flex min-h-0 flex-1">
         <Sidebar
@@ -243,8 +378,10 @@ export default function App() {
           documents={documents}
           sourcesUsed={sourcesUsed}
           selectedFileFilter={selectedFileFilter}
+          deletingDocId={deletingDocId}
           onSelectFileFilter={setSelectedFileFilter}
           onUpload={handleUpload}
+          onDeleteDocument={handleDeleteDocument}
           onSelectCitation={setActiveCitation}
         />
 
@@ -311,14 +448,25 @@ export default function App() {
                 disabled={isLoading}
                 className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none disabled:opacity-60"
               />
-              <button
-                type="submit"
-                disabled={isLoading || !input.trim()}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Send className="h-4 w-4" />
-                <span className="hidden sm:inline">Ask</span>
-              </button>
+              {isLoading ? (
+                <button
+                  type="button"
+                  onClick={handleStopGenerating}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-sm font-medium text-rose-700 shadow-sm transition hover:bg-rose-100"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  <span>Stop generating</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Send className="h-4 w-4" />
+                  <span className="hidden sm:inline">Ask</span>
+                </button>
+              )}
             </form>
           </div>
         </main>

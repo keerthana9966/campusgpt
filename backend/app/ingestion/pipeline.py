@@ -10,11 +10,24 @@ from app.ingestion.chunker import chunk_pages, sha256_bytes
 from app.ingestion.cleaner import clean_pages
 from app.ingestion.parsers import SUPPORTED_EXTENSIONS, parse_bytes
 from app.ingestion.store import ChunkSink, SQLiteChunkStore
-from app.schemas.ingestion import ChunkRecord, IngestedFileSummary, IngestResponse
+from app.schemas.ingestion import (
+    ChunkRecord,
+    ClearDocumentsResponse,
+    DeleteDocumentResponse,
+    DocumentSummary,
+    IngestedFileSummary,
+    IngestResponse,
+)
 
 logger = get_logger("app.ingestion.pipeline")
 
 IndexHook = Callable[[list[ChunkRecord], list[str]], None]
+DeleteHook = Callable[[str, str, list[ChunkRecord], list[ChunkRecord] | None], None]
+ResetHook = Callable[[], None]
+
+
+class DocumentNotFoundError(KeyError):
+    """Raised when attempting to delete or inspect an unknown document_id."""
 
 
 class IngestionPipeline:
@@ -25,11 +38,15 @@ class IngestionPipeline:
         settings: Settings,
         store: ChunkSink | None = None,
         on_chunks_updated: IndexHook | None = None,
+        on_document_deleted: DeleteHook | None = None,
+        on_corpus_reset: ResetHook | None = None,
     ) -> None:
         self.settings = settings
         default_db = Path(settings.chroma_persist_dir) / "chunks_manifest.db"
         self.store: ChunkSink = store or SQLiteChunkStore(default_db)
         self.on_chunks_updated = on_chunks_updated
+        self.on_document_deleted = on_document_deleted
+        self.on_corpus_reset = on_corpus_reset
 
     def ingest_bytes(
         self, filename: str, data: bytes, force: bool = False
@@ -136,4 +153,84 @@ class IngestionPipeline:
             chunks_created=total_created,
             chunks_skipped=total_skipped,
             results=results,
+        )
+
+    def list_documents(self) -> list[DocumentSummary]:
+        """Return all currently ingested documents."""
+        return self.store.list_documents()
+
+    def _remove_cached_upload(self, filename: str) -> bool:
+        """Delete cached upload under data/raw/uploads if present (never touches samples)."""
+        uploads_dir = (Path(self.settings.raw_data_dir) / "uploads").resolve()
+        candidate = (uploads_dir / Path(filename).name).resolve()
+        if candidate.parent == uploads_dir and candidate.is_file():
+            candidate.unlink()
+            return True
+        return False
+
+    def delete_document(self, document_id: str) -> DeleteDocumentResponse:
+        """Remove a document across ChromaDB, BM25, SQLite, and cached uploads."""
+        doc = self.store.get_document_by_id(document_id)
+        if doc is None:
+            raise DocumentNotFoundError(f"Document '{document_id}' not found.")
+
+        doc_chunks = self.store.list_chunks(file_filter=doc.file_name)
+        remaining_chunks = [c for c in self.store.list_chunks() if c.file != doc.file_name]
+
+        if self.on_document_deleted is not None:
+            self.on_document_deleted(document_id, doc.file_name, remaining_chunks, doc_chunks)
+
+        try:
+            removed_rows = self.store.delete_document_by_id(document_id)
+        except Exception:
+            if self.on_chunks_updated is not None:
+                self.on_chunks_updated(self.store.list_chunks(), [doc.file_name])
+            raise
+
+        upload_removed = self._remove_cached_upload(doc.file_name)
+        logger.info(
+            "document_deleted",
+            extra={
+                "extra_fields": {
+                    "document_id": document_id,
+                    "file_name": doc.file_name,
+                    "chunks_removed": max(removed_rows, len(doc_chunks)),
+                    "remaining_chunks": len(remaining_chunks),
+                    "upload_removed": upload_removed,
+                }
+            },
+        )
+        return DeleteDocumentResponse(
+            id=document_id,
+            file_name=doc.file_name,
+            chunks_removed=max(removed_rows, len(doc_chunks)),
+        )
+
+    def clear_all_documents(self) -> ClearDocumentsResponse:
+        """Clear all ingested documents from vector, BM25, SQLite, and cached uploads."""
+        if self.on_corpus_reset is not None:
+            self.on_corpus_reset()
+        docs_removed, chunks_removed = self.store.clear_all()
+
+        uploads_dir = Path(self.settings.raw_data_dir) / "uploads"
+        uploads_removed = 0
+        if uploads_dir.is_dir():
+            for item in uploads_dir.iterdir():
+                if item.is_file():
+                    item.unlink()
+                    uploads_removed += 1
+
+        logger.info(
+            "corpus_cleared",
+            extra={
+                "extra_fields": {
+                    "documents_removed": docs_removed,
+                    "chunks_removed": chunks_removed,
+                    "uploads_removed": uploads_removed,
+                }
+            },
+        )
+        return ClearDocumentsResponse(
+            documents_removed=docs_removed,
+            chunks_removed=chunks_removed,
         )

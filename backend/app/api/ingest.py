@@ -6,8 +6,14 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 
 from app.core.deps import get_ingestion_pipeline
 from app.ingestion.parsers import SUPPORTED_EXTENSIONS
-from app.ingestion.pipeline import IngestionPipeline
-from app.schemas.ingestion import IngestedFileSummary, IngestResponse
+from app.ingestion.pipeline import DocumentNotFoundError, IngestionPipeline
+from app.schemas.ingestion import (
+    ClearDocumentsResponse,
+    DeleteDocumentResponse,
+    DocumentSummary,
+    IngestedFileSummary,
+    IngestResponse,
+)
 
 router = APIRouter(tags=["ingestion"])
 
@@ -51,9 +57,61 @@ async def ingest_files(
     )
 
 
-@router.get("/documents", summary="List ingested documents and chunk counts")
+@router.get(
+    "/documents",
+    response_model=list[DocumentSummary],
+    summary="List ingested documents and chunk counts",
+)
 async def list_documents(
     pipeline: IngestionPipeline = Depends(get_ingestion_pipeline),
-) -> dict[str, list[dict[str, str | int]]]:
-    """Return currently indexed documents and their chunk counts."""
-    return {"documents": pipeline.store.list_documents()}
+) -> list[DocumentSummary]:
+    """Return currently indexed documents with id, file_name, chunk_count, and ingested_at."""
+    return pipeline.list_documents()
+
+
+@router.delete(
+    "/documents/{document_id}",
+    response_model=DeleteDocumentResponse,
+    summary="Delete an ingested document from all stores",
+)
+async def delete_document(
+    document_id: str,
+    pipeline: IngestionPipeline = Depends(get_ingestion_pipeline),
+) -> DeleteDocumentResponse:
+    """Remove a document from ChromaDB, BM25, SQLite, and cached uploads."""
+    try:
+        return pipeline.delete_document(document_id)
+    except DocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete document '{document_id}': {exc}",
+        ) from exc
+
+
+@router.delete(
+    "/documents",
+    response_model=ClearDocumentsResponse,
+    summary="Clear all ingested documents and indexes",
+)
+async def clear_documents(
+    confirm: bool = Query(default=False, description="Must be true to delete all documents"),
+    pipeline: IngestionPipeline = Depends(get_ingestion_pipeline),
+) -> ClearDocumentsResponse:
+    """Clear all documents from ChromaDB, BM25, SQLite, and cached uploads."""
+    if not confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Confirmation required: pass ?confirm=true to clear all documents.",
+        )
+    try:
+        return pipeline.clear_all_documents()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to clear documents: {exc}",
+        ) from exc

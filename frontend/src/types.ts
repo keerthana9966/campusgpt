@@ -47,9 +47,17 @@ export interface ChatMessage {
 }
 
 export interface DocumentInfo {
-  file: string;
-  file_hash: string;
+  id: string;
+  file_name: string;
   chunk_count: number;
+  ingested_at: string;
+}
+
+export interface DeleteDocumentResponse {
+  status: "deleted";
+  id: string;
+  file_name: string;
+  chunks_removed: number;
 }
 
 export interface IngestedFileSummary {

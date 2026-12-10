@@ -79,6 +79,12 @@ class ChromaDenseStore:
         """Delete all vectors belonging to a specific source file."""
         self._collection.delete(where={"file": filename})
 
+    def delete_document(self, document_id: str, filename: str | None = None) -> None:
+        """Delete all vectors matching document_id (and legacy records matching filename)."""
+        self._collection.delete(where={"document_id": document_id})
+        if filename:
+            self._collection.delete(where={"file": filename})
+
     def reset(self) -> None:
         """Drop and recreate the Chroma collection."""
         self._client.delete_collection(name=self.collection_name)
@@ -96,6 +102,7 @@ class ChromaDenseStore:
         embeddings = self.embedder.embed_documents(docs)
         metadatas: list[dict[str, str | int | float | bool]] = [
             {
+                "document_id": c.file_hash,
                 "file": c.file,
                 "page": c.page,
                 "section_title": c.section_title,

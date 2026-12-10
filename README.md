@@ -106,6 +106,29 @@ curl -X POST http://localhost:8000/ingest \
   -F "files=@data/raw/samples/SAMPLE_academic_regulations_2026.pdf"
 ```
 
+### List / Delete Documents & Reset Index
+```bash
+# List indexed documents (returns [{id, file_name, chunk_count, ingested_at}])
+curl http://localhost:8000/documents
+
+# Delete a single document across ChromaDB, BM25, SQLite, and uploads
+curl -X DELETE http://localhost:8000/documents/<document_id>
+
+# Clear the entire corpus (requires ?confirm=true)
+curl -X DELETE "http://localhost:8000/documents?confirm=true"
+
+# Reset server-side 3-turn conversation memory for a session
+curl -X POST http://localhost:8000/conversations/<conversation_id>/reset
+```
+
+CLI / Makefile shortcuts:
+```bash
+make delete-doc FILE=resume.pdf   # Delete by file_name or document_id
+make reset-index                  # Clear ChromaDB, BM25, and SQLite indexes
+```
+
+> **Migration Note for Existing Data:** Newly ingested chunks include `document_id` in ChromaDB metadata. Legacy chunks indexed prior to this update are still removed cleanly via filename fallback during `DELETE /documents/{document_id}`, or you can run `make reset-index && make ingest` to backfill `document_id` metadata on all chunks.
+
 ### Grounded Q&A (`POST /ask`)
 ```bash
 curl -X POST http://localhost:8000/ask \
