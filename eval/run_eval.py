@@ -202,8 +202,9 @@ async def evaluate_config(
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
             top_k=5,
-            retrieval_candidates=20,
+            retrieval_candidates=Settings().retrieval_candidates,
             rerank_abstain_threshold=abstain_threshold,
+            rerank_max_chars=Settings().rerank_max_chars,
             chroma_persist_dir=str(tmp_path / "chroma"),
             bm25_index_path=str(tmp_path / "bm25.json"),
             guardrails_enabled=True,
@@ -381,6 +382,7 @@ def render_markdown_report(
     provider: str,
     threshold: float,
     question_count: int,
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
 ) -> str:
     """Render docs/eval_report.md from measured evaluation runs."""
     retrieval_runs = [r for r in results if r["name"].startswith("retrieval:")]
@@ -392,7 +394,10 @@ def render_markdown_report(
     judge_desc = (
         f"Live LLM (`{provider}`) with `judge_v1.txt` rubric"
         if provider != "extractive"
-        else "Real local `BAAI/bge-small-en-v1.5` + `BAAI/bge-reranker-base` retrieval with deterministic extractive answerer & lexical/numeric scorer (`--provider extractive`)"
+        else (
+            f"Real local `BAAI/bge-small-en-v1.5` + `{reranker_model}` retrieval "
+            "with deterministic extractive answerer & lexical/numeric scorer (`--provider extractive`)"
+        )
     )
 
     lines = [
@@ -439,7 +444,10 @@ def render_markdown_report(
         [
             "",
             "## 3. Key Observations",
-            "- **Hybrid + Cross-Encoder Rerank** combines exact keyword matching (BM25 for section numbers, CGPA cutoffs, and INR fees) with semantic recall (BGE dense embeddings), then filters out low-relevance candidates via `BAAI/bge-reranker-base`.",
+            f"- **Hybrid + Cross-Encoder Rerank** combines exact keyword matching "
+            "(BM25 for section numbers, CGPA cutoffs, and INR fees) with semantic recall "
+            "(BGE dense embeddings), then filters out low-relevance candidates via "
+            f"`{reranker_model}`.",
             "- **Abstention Gate** triggers before calling the LLM when the top sigmoid-normalized reranker score falls below `RERANK_ABSTAIN_THRESHOLD` (active in `hybrid_rerank` mode).",
             "- **Chunk Size Trade-off**: 300-token chunks produce finer retrieval granularity, 500-token chunks balance policy context with precision, and 800-token chunks preserve larger cross-table context at slightly higher latency.",
             "",
@@ -464,10 +472,13 @@ async def async_main() -> int:
         choices=["auto", "extractive", "gemini", "groq", "ollama"],
         default="auto",
     )
-    parser.add_argument("--threshold", type=float, default=0.25)
+    parser.add_argument("--threshold", type=float, default=None)
     args = parser.parse_args()
 
     settings = Settings()
+    abstain_threshold = (
+        args.threshold if args.threshold is not None else settings.rerank_abstain_threshold
+    )
     if args.provider == "auto":
         has_gemini = settings.llm_provider == "gemini" and bool(settings.gemini_api_key)
         has_groq = settings.llm_provider == "groq" and bool(settings.groq_api_key)
@@ -480,7 +491,9 @@ async def async_main() -> int:
 
     questions = load_questions(args.questions)
     embedder = BGEEmbedder(settings.embedding_model)
-    reranker = CrossEncoderReranker(settings.reranker_model)
+    reranker = CrossEncoderReranker(
+        settings.reranker_model, max_chars=settings.rerank_max_chars
+    )
 
     configs: list[tuple[str, RetrievalMode, int, int]] = [
         ("retrieval:dense", "dense", 500, 80),
@@ -504,7 +517,7 @@ async def async_main() -> int:
             embedder=embedder,
             reranker=reranker,
             provider=provider,
-            abstain_threshold=args.threshold,
+            abstain_threshold=abstain_threshold,
         )
         all_results.append(res)
         print(
@@ -526,8 +539,9 @@ async def async_main() -> int:
     report_md = render_markdown_report(
         results=all_results,
         provider=provider,
-        threshold=args.threshold,
+        threshold=abstain_threshold,
         question_count=len(questions),
+        reranker_model=settings.reranker_model,
     )
     report_path = REPO_ROOT / "docs" / "eval_report.md"
     report_path.parent.mkdir(parents=True, exist_ok=True)

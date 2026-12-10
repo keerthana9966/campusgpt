@@ -56,6 +56,27 @@ async def test_query_rewriter_only_invokes_llm_with_history() -> None:
     assert with_hist == "What is the attendance condonation fee?"
     assert len(llm.calls) == 1
 
+    specific_q = "What is the minimum CGPA required for campus placement registration?"
+    specific_followup = await rewriter.rewrite(
+        specific_q,
+        [
+            ChatTurn(role="user", content="Explain attendance condonation."),
+            ChatTurn(role="assistant", content="Medical condonation is up to 10% [1]."),
+        ],
+    )
+    assert specific_followup == specific_q
+    assert len(llm.calls) == 1
+
+    elliptical = await rewriter.rewrite(
+        "What about medical condonation?",
+        [
+            ChatTurn(role="user", content="What is minimum aggregate attendance?"),
+            ChatTurn(role="assistant", content="Minimum attendance is 75% [1]."),
+        ],
+    )
+    assert elliptical == "What is the attendance condonation fee?"
+    assert len(llm.calls) == 2
+
 
 def test_guardrail_sanitization_toggle() -> None:
     """Guardrail flag controls XML delimiter stripping and injection phrase neutralization."""

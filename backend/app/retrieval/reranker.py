@@ -1,4 +1,4 @@
-"""Cross-encoder reranker using BAAI/bge-reranker-base."""
+"""Cross-encoder reranker with bounded passage length for low-latency scoring."""
 
 import math
 from typing import Any, Protocol
@@ -27,8 +27,13 @@ def _sigmoid(logit: float) -> float:
 class CrossEncoderReranker:
     """Lazy-loading CrossEncoder reranker normalizing logits to [0, 1]."""
 
-    def __init__(self, model_name: str = "BAAI/bge-reranker-base") -> None:
+    def __init__(
+        self,
+        model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        max_chars: int = 800,
+    ) -> None:
         self.model_name = model_name
+        self.max_chars = max_chars
         self._model: Any = None
 
     def _get_model(self) -> Any:
@@ -46,7 +51,10 @@ class CrossEncoderReranker:
             return []
 
         model = self._get_model()
-        pairs = [(query, chunk.text) for chunk in candidates]
+        pairs = [
+            (query, chunk.text[: self.max_chars] if self.max_chars > 0 else chunk.text)
+            for chunk in candidates
+        ]
         raw_scores = model.predict(pairs, show_progress_bar=False)
 
         activation = getattr(model, "activation_fn", None)

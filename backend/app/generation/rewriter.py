@@ -1,5 +1,6 @@
 """Conversation memory (last N turns) and standalone query rewriting."""
 
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -11,6 +12,26 @@ from app.schemas.qa import ChatTurn
 logger = get_logger("app.generation.rewriter")
 
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "core" / "prompts"
+
+_AMBIGUOUS_PRONOUN_RE = re.compile(
+    r"\b(?:it|its|they|them|their|theirs|this|that|these|those|he|she|his|her|such|same|former|latter)\b",
+    re.IGNORECASE,
+)
+_FOLLOWUP_PREFIX_RE = re.compile(
+    r"^\s*(?:what|how)\s+about\b|^\s*(?:and|also|so|then|plus|else|otherwise|instead)\b|^\s*(?:why|when|where|who|which)\b",
+    re.IGNORECASE,
+)
+
+
+def needs_rewrite(question: str) -> bool:
+    """Return True only when the query is underspecified or contains follow-up references."""
+    cleaned = question.strip()
+    if not cleaned:
+        return False
+    if _AMBIGUOUS_PRONOUN_RE.search(cleaned) or _FOLLOWUP_PREFIX_RE.match(cleaned):
+        return True
+    words = re.findall(r"[A-Za-z0-9]+", cleaned)
+    return len(words) <= 4
 
 
 class ConversationMemory:
@@ -51,8 +72,8 @@ class QueryRewriter:
         self.prompt_template = (_PROMPTS_DIR / "rewrite_v1.txt").read_text(encoding="utf-8").strip()
 
     async def rewrite(self, question: str, history: list[ChatTurn]) -> str:
-        """Return standalone query; skips LLM call if there is no prior conversation."""
-        if not history or self.max_turns <= 0:
+        """Return standalone query; skips LLM call when already specific or history is empty."""
+        if not history or self.max_turns <= 0 or not needs_rewrite(question):
             return question
 
         recent = history[-(self.max_turns * 2) :]

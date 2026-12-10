@@ -5,6 +5,7 @@ RULES:
 2. Do NOT answer the question.
 3. If the question is already standalone, return it unchanged.
 4. Output ONLY the rewritten standalone query text with no quotes or explanation.
+5. Keep the query concise and focused on the topic; do NOT append document titles, institution acronyms, or boilerplate like "under VNR VJIET R22 regulations" unless explicitly mentioned in the question.
 
 <conversation_history>
 {history}

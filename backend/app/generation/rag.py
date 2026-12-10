@@ -125,7 +125,7 @@ class RAGService:
         t_rw = time.perf_counter()
         rewritten = await self.rewriter.rewrite(sanitized_q, history)
         rewrite_ms = round((time.perf_counter() - t_rw) * 1000, 2)
-        return rewritten, (rewritten if rewritten != sanitized_q else rewritten), rewrite_ms
+        return rewritten, (rewritten if rewritten != sanitized_q else None), rewrite_ms
 
     def _finalize_response(
         self,

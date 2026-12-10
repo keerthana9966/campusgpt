@@ -1,6 +1,7 @@
 """Hybrid retrieval orchestrator combining dense, BM25, RRF, and cross-encoder reranking."""
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -32,7 +33,8 @@ class HybridRetriever:
         )
         self.sparse_store = sparse_store or BM25Retriever(index_path=settings.bm25_index_path)
         self.reranker: Reranker = reranker or CrossEncoderReranker(
-            model_name=settings.reranker_model
+            model_name=settings.reranker_model,
+            max_chars=settings.rerank_max_chars,
         )
 
     def sync_corpus(
@@ -86,13 +88,31 @@ class HybridRetriever:
         candidates_n = max(self.settings.retrieval_candidates, k_final)
 
         t_ret_start = time.perf_counter()
+        dense_ms = 0.0
+        bm25_ms = 0.0
         if mode == "dense":
             candidates = self.dense_store.search(query, top_k=k_final, filters=filters)
+            dense_ms = round((time.perf_counter() - t_ret_start) * 1000, 2)
         elif mode == "bm25":
             candidates = self.sparse_store.search(query, top_k=k_final, filters=filters)
+            bm25_ms = round((time.perf_counter() - t_ret_start) * 1000, 2)
         else:
-            dense_hits = self.dense_store.search(query, top_k=candidates_n, filters=filters)
-            bm25_hits = self.sparse_store.search(query, top_k=candidates_n, filters=filters)
+            def _run_dense() -> tuple[list[RetrievedChunk], float]:
+                t0 = time.perf_counter()
+                hits = self.dense_store.search(query, top_k=candidates_n, filters=filters)
+                return hits, round((time.perf_counter() - t0) * 1000, 2)
+
+            def _run_sparse() -> tuple[list[RetrievedChunk], float]:
+                t0 = time.perf_counter()
+                hits = self.sparse_store.search(query, top_k=candidates_n, filters=filters)
+                return hits, round((time.perf_counter() - t0) * 1000, 2)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                dense_future = pool.submit(_run_dense)
+                sparse_future = pool.submit(_run_sparse)
+                dense_hits, dense_ms = dense_future.result()
+                bm25_hits, bm25_ms = sparse_future.result()
+
             fusion_top_n = candidates_n if mode == "hybrid_rerank" else k_final
             candidates = reciprocal_rank_fusion(
                 [dense_hits, bm25_hits],
@@ -116,6 +136,8 @@ class HybridRetriever:
                     "mode": mode,
                     "hits": len(final_chunks),
                     "top_score": top_score,
+                    "dense_ms": dense_ms,
+                    "bm25_ms": bm25_ms,
                     "retrieve_ms": retrieve_ms,
                     "rerank_ms": rerank_ms,
                 }

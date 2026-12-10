@@ -36,7 +36,7 @@ class Settings(BaseSettings):
 
     # Models & Storage
     embedding_model: str = "BAAI/bge-small-en-v1.5"
-    reranker_model: str = "BAAI/bge-reranker-base"
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     chroma_persist_dir: str = "data/chroma"
     chroma_collection_name: str = "campusgpt_chunks"
     bm25_index_path: str = "data/bm25/index.pkl"
@@ -48,9 +48,10 @@ class Settings(BaseSettings):
 
     # Retrieval & Abstention
     top_k: int = Field(default=5, ge=1, le=20)
-    retrieval_candidates: int = Field(default=20, ge=5, le=100)
+    retrieval_candidates: int = Field(default=10, ge=5, le=100)
     rrf_k: int = Field(default=60, ge=1, le=200)
-    rerank_abstain_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    rerank_abstain_threshold: float = Field(default=0.35, ge=0.0, le=1.0)
+    rerank_max_chars: int = Field(default=800, ge=200, le=4000)
 
     # Guardrails & API Protection
     guardrails_enabled: bool = True

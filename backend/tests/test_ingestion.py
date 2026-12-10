@@ -11,7 +11,12 @@ from app.core.config import Settings
 from app.core.deps import get_ingestion_pipeline
 from app.ingestion.chunker import chunk_pages, count_tokens, split_into_sections
 from app.ingestion.cleaner import clean_pages, clean_text
-from app.ingestion.parsers import FileParseError, UnsupportedFileError, parse_bytes
+from app.ingestion.parsers import (
+    FileParseError,
+    UnsupportedFileError,
+    _looks_like_heading,
+    parse_bytes,
+)
 from app.ingestion.pipeline import IngestionPipeline
 from app.ingestion.store import SQLiteChunkStore
 from app.main import create_app
@@ -201,3 +206,37 @@ async def test_post_ingest_endpoint_and_directory_cli(tmp_path: Path) -> None:
             files=[("files", ("bad.exe", b"mz", "application/octet-stream"))],
         )
         assert bad_resp.status_code == 400
+
+
+def test_looks_like_heading_ignores_bold_inline_fragments() -> None:
+    """Bold mid-sentence fragments are rejected while real section headings are kept."""
+    assert _looks_like_heading(
+        "13.0 ATTENDANCE REQUIREMENTS AND DETENTION POLICY:",
+        size=11.0,
+        median_size=11.0,
+        is_bold=True,
+    )
+    assert _looks_like_heading(
+        "❖ Courses to be Offered:",
+        size=11.0,
+        median_size=11.0,
+        is_bold=True,
+    )
+    assert not _looks_like_heading(
+        "semester shall stand cancelled, including all academic credentials",
+        size=11.0,
+        median_size=11.0,
+        is_bold=True,
+    )
+    assert not _looks_like_heading(
+        "End Examination (SEE).",
+        size=11.0,
+        median_size=11.0,
+        is_bold=True,
+    )
+    assert not _looks_like_heading(
+        "the next semester.",
+        size=11.0,
+        median_size=11.0,
+        is_bold=True,
+    )

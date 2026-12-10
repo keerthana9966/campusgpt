@@ -23,6 +23,7 @@ def _cached_retriever(
     top_k: int,
     retrieval_candidates: int,
     rrf_k: int,
+    rerank_max_chars: int,
 ) -> HybridRetriever:
     settings = Settings(
         chroma_persist_dir=chroma_dir,
@@ -33,6 +34,7 @@ def _cached_retriever(
         top_k=top_k,
         retrieval_candidates=retrieval_candidates,
         rrf_k=rrf_k,
+        rerank_max_chars=rerank_max_chars,
     )
     return HybridRetriever(settings=settings)
 
@@ -48,6 +50,7 @@ def get_retriever(settings: Settings = Depends(get_settings)) -> HybridRetriever
         top_k=settings.top_k,
         retrieval_candidates=settings.retrieval_candidates,
         rrf_k=settings.rrf_k,
+        rerank_max_chars=settings.rerank_max_chars,
     )
 
 

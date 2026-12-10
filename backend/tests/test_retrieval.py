@@ -193,7 +193,7 @@ def test_cross_encoder_reranker_avoids_double_sigmoid() -> None:
         ) -> list[float]:
             return [0.002, 0.985]
 
-    reranker = CrossEncoderReranker()
+    reranker = CrossEncoderReranker(max_chars=50)
     reranker._model = FakeModel()
     chunks = [
         RetrievedChunk(chunk_id="c1", file="a.txt", page=1, text="irrelevant", score=0.5),
@@ -203,3 +203,26 @@ def test_cross_encoder_reranker_avoids_double_sigmoid() -> None:
     assert out[0].chunk_id == "c2"
     assert out[0].score == 0.985
     assert out[1].score == 0.002
+
+
+def test_cross_encoder_reranker_truncates_passages() -> None:
+    """Reranker truncates candidate passages to max_chars before model prediction."""
+    captured_lengths: list[int] = []
+
+    class TruncCheckModel:
+        activation_fn = None
+
+        def predict(
+            self, pairs: list[tuple[str, str]], show_progress_bar: bool = False
+        ) -> list[float]:
+            captured_lengths.extend(len(passage) for _q, passage in pairs)
+            return [0.5]
+
+    reranker = CrossEncoderReranker(max_chars=120)
+    reranker._model = TruncCheckModel()
+    long_chunk = RetrievedChunk(
+        chunk_id="c1", file="a.txt", page=1, text="word " * 100, score=0.5
+    )
+    out = reranker.rerank("query", [long_chunk], top_k=1)
+    assert len(out) == 1
+    assert captured_lengths == [120]

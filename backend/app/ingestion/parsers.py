@@ -1,5 +1,6 @@
 """Document parsers for PDF (PyMuPDF), DOCX (python-docx), and plain text."""
 
+import re
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,38 @@ def parse_bytes(filename: str, data: bytes) -> list[ParsedPage]:
     return _parse_text(filename, data)
 
 
+_NUMBERED_HEADING_RE = re.compile(r"^(?:\d+(?:\.\d+)*|[IVX]+)[.):\s]")
+
+
+def _looks_like_heading(
+    text: str, size: float, median_size: float, is_bold: bool
+) -> bool:
+    """Distinguish section headings from short bold inline sentence fragments."""
+    cleaned = text.strip()
+    if not cleaned or len(cleaned) > 100 or cleaned[0].islower():
+        return False
+    if cleaned.endswith((",", ";")):
+        return False
+
+    is_numbered = bool(_NUMBERED_HEADING_RE.match(cleaned))
+    is_bullet_heading = cleaned.startswith(("❖", "■", "▪")) and cleaned.endswith(":")
+
+    if size >= median_size * 1.15:
+        return not (cleaned.endswith(".") and not is_numbered)
+
+    if is_bold and len(cleaned.split()) <= 10:
+        if is_numbered or is_bullet_heading or cleaned.endswith(":"):
+            return True
+        if cleaned.endswith("."):
+            return False
+        # Standalone short ALL-CAPS or Title Case header without trailing clause continuation
+        words = [w for w in cleaned.split() if any(ch.isalpha() for ch in w)]
+        return bool(words) and (
+            cleaned.isupper() or all(w[0].isupper() for w in words[:3])
+        )
+    return False
+
+
 def _extract_pdf_headings(page: pymupdf.Page) -> list[str]:
     """Identify candidate headings on a PDF page using font size and boldness heuristics."""
     headings: list[str] = []
@@ -82,9 +115,7 @@ def _extract_pdf_headings(page: pymupdf.Page) -> list[str]:
     sorted_sizes = sorted(span_sizes)
     median_size = sorted_sizes[len(sorted_sizes) // 2]
     for text, size, is_bold in candidates:
-        if len(text) <= 100 and (
-            size >= median_size * 1.15 or (is_bold and len(text.split()) <= 10)
-        ):
+        if _looks_like_heading(text, size, median_size, is_bold):
             headings.append(text)
     return headings
 
