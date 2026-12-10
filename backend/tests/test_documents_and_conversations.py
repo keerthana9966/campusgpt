@@ -1,5 +1,6 @@
 """Tests for document deletion across all stores and conversation reset/isolation."""
 
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from app.retrieval.dense import ChromaDenseStore
 from app.retrieval.hybrid import HybridRetriever
 from app.retrieval.sparse import BM25Retriever
 from app.schemas.ingestion import ChunkRecord
+from app.schemas.qa import AskRequest, ChatTurn
 from tests.test_retrieval import DeterministicEmbedder, KeywordOverlapReranker
 
 
@@ -418,3 +420,103 @@ async def test_two_turn_lateral_entry_comparison_uses_resolved_history_and_norma
     assert normalize_display_math("CGPA $\\ge$ 5.0 and $\\le 10$ plus $10\\%$") == (
         "CGPA ≥ 5.0 and ≤ 10 plus 10%"
     )
+
+
+async def test_stream_ask_exact_screenshot_rewrite_never_depends_on_rewriter_wording(
+    tmp_path: Path,
+) -> None:
+    """SSE stream with exact rewrite 'Does the 160 credits...' retrieves p.40 and answers."""
+    exact_rewrite = "Does the 160 credits requirement apply to lateral-entry students?"
+
+    class StreamExactRewriteLLM(MockLLM):
+        async def stream(self, system_prompt: str, user_prompt: str) -> AsyncIterator[str]:
+            self.calls.append((system_prompt, user_prompt))
+            assert exact_rewrite in user_prompt
+            assert "120 credits" in user_prompt
+            assert "160 credits" in user_prompt
+            yield "No, lateral-entry students need 120 credits with CGPA $\\ge$ 5.0 [1], "
+            yield "compared with 160 credits for regular entry."
+
+    _client, retriever, _pipeline, _rag = _build_test_app(tmp_path)
+    retriever.sync_corpus(
+        [
+            ChunkRecord(
+                chunk_id="r22__p10",
+                file="VNR-R22.pdf",
+                page=10,
+                section_title="Semester Scheme:",
+                chunk_index=0,
+                text=(
+                    "Each regular-entry B.Tech student shall secure a total of 160 credits "
+                    "with a CGPA >= 5 to graduate."
+                ),
+                token_count=18,
+                content_hash="ch-reg",
+                file_hash="fh-r22",
+            ),
+            ChunkRecord(
+                chunk_id="r22__p40",
+                file="VNR-R22.pdf",
+                page=40,
+                section_title="33.1 Award of B.Tech. Degree:",
+                chunk_index=1,
+                text=(
+                    "A lateral-entry student must register for 120 credits and secure "
+                    "120 credits with CGPA >= 5.0 requirement to graduate."
+                ),
+                token_count=22,
+                content_hash="ch-lat",
+                file_hash="fh-r22",
+            ),
+        ]
+    )
+    rag_stream = RAGService(
+        settings=Settings(
+            _env_file=None,
+            rerank_abstain_threshold=0.35,
+            chroma_persist_dir=str(tmp_path / "chroma"),
+            bm25_index_path=str(tmp_path / "bm25.json"),
+        ),
+        retriever=retriever,
+        llm=StreamExactRewriteLLM(),
+    )
+
+    events: list[tuple[str, dict[str, object]]] = []
+    req = AskRequest(
+        question="Does that same credit requirement apply to lateral-entry students?",
+        history=[
+            ChatTurn(
+                role="user",
+                content=(
+                    "Under VNR VJIET R22, how many credits must a regular-entry "
+                    "B.Tech student earn to graduate?"
+                ),
+            ),
+            ChatTurn(
+                role="assistant",
+                content="Regular-entry students must earn 160 credits with CGPA ≥ 5 [1].",
+            ),
+        ],
+        session_id="exact-rw-stream",
+    )
+    async for raw_frame in rag_stream.stream_ask(req, rewritten_query=exact_rewrite):
+        ev_name = ""
+        data_line = ""
+        for line in raw_frame.strip().splitlines():
+            if line.startswith("event:"):
+                ev_name = line[6:].strip()
+            elif line.startswith("data:"):
+                data_line = line[5:].strip()
+        if ev_name and data_line:
+            events.append((ev_name, json.loads(data_line)))
+
+    meta_payload = next(d for name, d in events if name == "meta")
+    candidates = meta_payload["candidates"]
+    assert isinstance(candidates, list) and candidates[0]["page"] == 40
+    done_payload = next(d for name, d in events if name == "done")
+    assert done_payload["abstained"] is False
+    assert "120 credits" in str(done_payload["answer"])
+    assert "160" in str(done_payload["answer"])
+    assert "CGPA ≥ 5.0 [1]" in str(done_payload["answer"])
+    cits = done_payload["citations"]
+    assert isinstance(cits, list) and cits[0]["page"] == 40

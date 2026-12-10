@@ -93,7 +93,10 @@ def build_user_prompt(
     effective_question = resolved_question or question
     parts.append(f"<question>\n{effective_question}\n</question>")
     parts.append(
-        "Answer the question strictly using <context> and include inline citations like [1]."
+        "Answer the question strictly using <context> (using <conversation_history> only to "
+        "resolve follow-up references or comparisons) and include inline citations like [1]. "
+        "If <context> states a different requirement for the asked group than a prior turn, "
+        "state that requirement and cite <context>."
     )
     return "\n\n".join(parts)
 

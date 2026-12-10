@@ -2,7 +2,7 @@ Rewrite the user's latest follow-up question into a self-contained standalone se
 
 RULES:
 1. Resolve every vague reference (such as "that same requirement", "the same rule", "it", "they", "those") by substituting the exact entities, numeric values, and comparisons from <conversation_history> (e.g., replace "that same attendance requirement" with "the 75% minimum attendance requirement for regular students").
-2. Preserve comparison structure when the follow-up asks whether a prior rule applies to a different group (include both the prior rule/value and the new group).
+2. Preserve comparison questions when the follow-up asks whether a prior rule applies to a different group (include both the prior rule/value and the new group, and phrase it so what is required for the new group is also queried, e.g., "...or what requirement applies to <new group> for graduation?").
 3. Do NOT answer the question.
 4. If the question is already standalone, return it unchanged.
 5. Output ONLY the rewritten standalone query text with no quotes or explanation.

@@ -55,7 +55,7 @@ class GeminiLLM:
         return {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": 0.1},
+            "generationConfig": {"temperature": 0.0},
         }
 
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
