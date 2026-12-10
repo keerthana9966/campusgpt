@@ -340,4 +340,107 @@ describe("CampusGPT UI: New Chat, Stop generating, and Document Deletion", () =>
       screen.getByText(/groq · llama-3\.1-8b-instant/i)
     ).toBeInTheDocument();
   });
+
+  it("renders LaTeX >= as Unicode ≥ while keeping inline citations clickable", async () => {
+    const user = userEvent.setup();
+    const controllable = createControllableStream();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(
+            JSON.stringify({
+              status: "ok",
+              app_name: "CampusGPT",
+              environment: "test",
+              version: "0.1.0",
+              llm_provider: "gemini",
+              guardrails_enabled: true,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith("/documents")) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.endsWith("/ask/stream")) {
+          return new Response(controllable.stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    render(<App />);
+    await user.type(
+      screen.getByPlaceholderText(/Ask a question/i),
+      "Does that apply to lateral-entry students?"
+    );
+    await user.click(screen.getByRole("button", { name: /Ask/i }));
+
+    const citationObj = {
+      index: 1,
+      chunk_id: "r22__p40__c465",
+      file: "VNR-R22.pdf",
+      page: 40,
+      section_title: "33.1 Award of B.Tech. Degree:",
+      snippet: "Registered for 120 credits with CGPA ≥ 5.0 from II year to IV year.",
+      score: 0.9889,
+    };
+
+    await act(async () => {
+      controllable.pushEvent("meta", {
+        rewritten_query:
+          "Does the 160-credit graduation requirement apply to lateral-entry students?",
+        candidates: [citationObj],
+        confidence: 0.9889,
+      });
+      controllable.pushEvent("token", {
+        text: "Lateral-entry students need 120 credits with CGPA $\\ge",
+      });
+      controllable.pushEvent("token", {
+        text: "$ 5.0 [1], compared with 160 credits for regular entry.",
+      });
+      controllable.pushEvent("done", {
+        answer:
+          "Lateral-entry students need 120 credits with CGPA ≥ 5.0 [1], compared with 160 credits for regular entry.",
+        citations: [citationObj],
+        confidence: 0.9889,
+        abstained: false,
+        provider: "gemini",
+        model: "gemini-flash-lite-latest",
+        latency_ms: 120,
+        stage_latencies: {
+          rewrite_ms: 15,
+          retrieve_ms: 30,
+          rerank_ms: 25,
+          generate_ms: 50,
+          total_ms: 120,
+        },
+      });
+      controllable.close();
+    });
+
+    expect(
+      await screen.findByText(
+        /Lateral-entry students need 120 credits with CGPA ≥ 5\.0/i
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/\\ge/i)).not.toBeInTheDocument();
+
+    const citationButtons = await screen.findAllByRole("button", {
+      name: /\[1\]/i,
+    });
+    await user.click(citationButtons[0]);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Source citation details/i,
+    });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Page 40");
+  });
 });

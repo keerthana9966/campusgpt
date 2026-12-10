@@ -16,6 +16,35 @@ interface MessageBubbleProps {
 }
 
 const CITATION_REGEX = /(\[\d+(?:\s*,\s*\d+)*\])/g;
+const LATEX_SPAN_REGEX =
+  /\$([^$\n]*\\(?:geq?|leq?|neq|approx|times|pm|%)[^$\n]*)\$/g;
+
+const LATEX_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\\geq?(?![A-Za-z])/g, "≥"],
+  [/\\leq?(?![A-Za-z])/g, "≤"],
+  [/\\neq(?![A-Za-z])/g, "≠"],
+  [/\\approx(?![A-Za-z])/g, "≈"],
+  [/\\times(?![A-Za-z])/g, "×"],
+  [/\\pm(?![A-Za-z])/g, "±"],
+  [/\\%/g, "%"],
+];
+
+export function normalizeDisplayMath(text: string): string {
+  if (!text || (!text.includes("\\") && !text.includes("$"))) {
+    return text;
+  }
+  const replaceCommands = (value: string): string => {
+    let out = value;
+    for (const [pattern, symbol] of LATEX_REPLACEMENTS) {
+      out = out.replace(pattern, symbol);
+    }
+    return out;
+  };
+  const unwrapped = text.replace(LATEX_SPAN_REGEX, (_full, inner: string) =>
+    replaceCommands(inner).replace(/\s{2,}/g, " ").trim()
+  );
+  return replaceCommands(unwrapped);
+}
 
 export function MessageBubble({
   message,
@@ -33,7 +62,8 @@ export function MessageBubble({
   );
 
   const renderContentWithChips = (text: string) => {
-    const parts = text.split(CITATION_REGEX);
+    const normalizedText = normalizeDisplayMath(text);
+    const parts = normalizedText.split(CITATION_REGEX);
     return parts.map((part, idx) => {
       const match = /^\[(\d+(?:\s*,\s*\d+)*)\]$/.exec(part);
       if (!match) {

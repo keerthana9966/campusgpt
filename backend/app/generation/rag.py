@@ -1,6 +1,7 @@
 """Grounded RAG orchestration: retrieval, abstention gate, prompt formatting, and streaming."""
 
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -23,6 +24,36 @@ ABSTAIN_MESSAGE = "I couldn't find this in the provided documents."
 FRIENDLY_LLM_ERROR = "The AI service is busy. Please try again in a moment."
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "core" / "prompts"
 
+_LATEX_COMMAND_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\\geq?(?![A-Za-z])"), "≥"),
+    (re.compile(r"\\leq?(?![A-Za-z])"), "≤"),
+    (re.compile(r"\\neq(?![A-Za-z])"), "≠"),
+    (re.compile(r"\\approx(?![A-Za-z])"), "≈"),
+    (re.compile(r"\\times(?![A-Za-z])"), "×"),
+    (re.compile(r"\\pm(?![A-Za-z])"), "±"),
+    (re.compile(r"\\%"), "%"),
+]
+_LATEX_MATH_SPAN_RE = re.compile(
+    r"\$([^$\n]*\\(?:geq?|leq?|neq|approx|times|pm|%)[^$\n]*)\$"
+)
+
+
+def normalize_display_math(text: str) -> str:
+    """Convert inline LaTeX comparison/operator tokens (e.g. $\\ge$) to plain Unicode."""
+    if not text or ("\\" not in text and "$" not in text):
+        return text
+
+    def _replace_math_span(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        for pattern, sym in _LATEX_COMMAND_REPLACEMENTS:
+            inner = pattern.sub(sym, inner)
+        return re.sub(r"\s{2,}", " ", inner).strip()
+
+    normalized = _LATEX_MATH_SPAN_RE.sub(_replace_math_span, text)
+    for pattern, sym in _LATEX_COMMAND_REPLACEMENTS:
+        normalized = pattern.sub(sym, normalized)
+    return normalized
+
 
 def load_prompt(filename: str) -> str:
     """Read a versioned prompt template from core/prompts/."""
@@ -42,15 +73,29 @@ def format_context_block(chunks: list[RetrievedChunk], guardrails_enabled: bool 
 
 
 def build_user_prompt(
-    question: str, chunks: list[RetrievedChunk], guardrails_enabled: bool = True
+    question: str,
+    chunks: list[RetrievedChunk],
+    guardrails_enabled: bool = True,
+    history: list[ChatTurn] | None = None,
+    resolved_question: str | None = None,
 ) -> str:
-    """Wrap untrusted context and question inside delimited XML-style data tags."""
+    """Wrap untrusted context, optional prior turns, and question in XML data tags."""
     context_str = format_context_block(chunks, guardrails_enabled=guardrails_enabled)
-    return (
-        f"<context>\n{context_str}\n</context>\n\n"
-        f"<question>\n{question}\n</question>\n\n"
+    parts: list[str] = [f"<context>\n{context_str}\n</context>"]
+    if history:
+        hist_lines = [
+            f"{turn.role.capitalize()}: "
+            f"{sanitize_untrusted_text(turn.content, enabled=guardrails_enabled)}"
+            for turn in history
+        ]
+        hist_str = "\n".join(hist_lines)
+        parts.append(f"<conversation_history>\n{hist_str}\n</conversation_history>")
+    effective_question = resolved_question or question
+    parts.append(f"<question>\n{effective_question}\n</question>")
+    parts.append(
         "Answer the question strictly using <context> and include inline citations like [1]."
     )
+    return "\n\n".join(parts)
 
 
 def _is_abstention_text(answer: str) -> bool:
@@ -106,11 +151,8 @@ class RAGService:
 
     async def _resolve_history_and_rewrite(
         self, request: AskRequest, sanitized_q: str, explicit_rewrite: str | None
-    ) -> tuple[str, str | None, float]:
+    ) -> tuple[str, str | None, float, list[ChatTurn]]:
         """Resolve history from request or session memory and rewrite follow-up queries."""
-        if explicit_rewrite:
-            return explicit_rewrite, explicit_rewrite, 0.0
-
         history: list[ChatTurn] = list(request.history)
         if not history and request.session_id:
             history = self.memory.get_history(request.session_id)
@@ -119,13 +161,16 @@ class RAGService:
         else:
             history = []
 
+        if explicit_rewrite:
+            return explicit_rewrite, explicit_rewrite, 0.0, history
+
         if not history:
-            return sanitized_q, None, 0.0
+            return sanitized_q, None, 0.0, []
 
         t_rw = time.perf_counter()
         rewritten = await self.rewriter.rewrite(sanitized_q, history)
         rewrite_ms = round((time.perf_counter() - t_rw) * 1000, 2)
-        return rewritten, (rewritten if rewritten != sanitized_q else None), rewrite_ms
+        return rewritten, (rewritten if rewritten != sanitized_q else None), rewrite_ms, history
 
     def _finalize_response(
         self,
@@ -142,13 +187,14 @@ class RAGService:
         model: str | None = None,
     ) -> AskResponse:
         """Validate citations, detect abstention, and build AskResponse."""
-        abstained = _is_abstention_text(raw_answer)
+        normalized_answer = normalize_display_math(raw_answer)
+        abstained = _is_abstention_text(normalized_answer)
         if abstained:
             cleaned_answer = ABSTAIN_MESSAGE
             citations: list[Citation] = []
         else:
             cleaned_answer, citations, invalid = build_citations(
-                raw_answer,
+                normalized_answer,
                 chunks,
                 validate_existence=self.settings.guardrails_enabled,
             )
@@ -204,9 +250,12 @@ class RAGService:
         """Execute synchronous grounded Q&A and return both AskResponse and RetrievalResult."""
         t_start = time.perf_counter()
         sanitized_q = self.validate_request(request)
-        query_for_retrieval, resolved_rewrite, rewrite_ms = await self._resolve_history_and_rewrite(
-            request, sanitized_q, rewritten_query
-        )
+        (
+            query_for_retrieval,
+            resolved_rewrite,
+            rewrite_ms,
+            history,
+        ) = await self._resolve_history_and_rewrite(request, sanitized_q, rewritten_query)
 
         retrieval = self.retriever.retrieve(
             query=query_for_retrieval,
@@ -251,6 +300,8 @@ class RAGService:
                 sanitized_q,
                 retrieval.chunks,
                 guardrails_enabled=self.settings.guardrails_enabled,
+                history=history,
+                resolved_question=resolved_rewrite,
             )
             used_provider: str | None = None
             used_model: str | None = None
@@ -295,6 +346,7 @@ class RAGService:
                 query_for_retrieval,
                 resolved_rewrite,
                 rewrite_ms,
+                history,
             ) = await self._resolve_history_and_rewrite(request, sanitized_q, rewritten_query)
 
             retrieval = self.retriever.retrieve(
@@ -354,6 +406,8 @@ class RAGService:
                 sanitized_q,
                 retrieval.chunks,
                 guardrails_enabled=self.settings.guardrails_enabled,
+                history=history,
+                resolved_question=resolved_rewrite,
             )
             stream_iter = (
                 self.llm.stream_with_meta(self.system_prompt, user_prompt, stream_state)

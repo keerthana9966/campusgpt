@@ -1,11 +1,12 @@
 Rewrite the user's latest follow-up question into a self-contained standalone search query using the recent conversation history.
 
 RULES:
-1. Preserve all specific entities, numbers, course names, and policy terms from the conversation.
-2. Do NOT answer the question.
-3. If the question is already standalone, return it unchanged.
-4. Output ONLY the rewritten standalone query text with no quotes or explanation.
-5. Keep the query concise and focused on the topic; do NOT append document titles, institution acronyms, or boilerplate like "under VNR VJIET R22 regulations" unless explicitly mentioned in the question.
+1. Resolve every vague reference (such as "that same requirement", "the same rule", "it", "they", "those") by substituting the exact entities, numeric values, and comparisons from <conversation_history> (e.g., replace "that same attendance requirement" with "the 75% minimum attendance requirement for regular students").
+2. Preserve comparison structure when the follow-up asks whether a prior rule applies to a different group (include both the prior rule/value and the new group).
+3. Do NOT answer the question.
+4. If the question is already standalone, return it unchanged.
+5. Output ONLY the rewritten standalone query text with no quotes or explanation.
+6. Keep the query concise and focused on the topic; do NOT append document titles, institution acronyms, or boilerplate like "under VNR VJIET R22 regulations" unless explicitly mentioned in <follow_up_question>.
 
 <conversation_history>
 {history}

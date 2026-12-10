@@ -7,7 +7,7 @@ import httpx
 import pytest
 from app.core.config import Settings
 from app.core.deps import get_ingestion_pipeline, get_rag_service, get_retriever
-from app.generation.rag import RAGService
+from app.generation.rag import RAGService, normalize_display_math
 from app.generation.rewriter import ConversationMemory
 from app.ingestion.pipeline import IngestionPipeline
 from app.ingestion.store import SQLiteChunkStore
@@ -293,3 +293,128 @@ async def test_stream_ask_emits_error_event_on_llm_failure(tmp_path: Path) -> No
         assert "event: error" in resp.text
         assert "The AI service is busy. Please try again in a moment." in resp.text
         assert "upstream stream failure" not in resp.text
+
+
+async def test_two_turn_lateral_entry_comparison_uses_resolved_history_and_normalizes_math(
+    tmp_path: Path,
+) -> None:
+    """Two-turn follow-up preserves prior 160-credit value, avoids abstention, and normalizes >=."""
+
+    class TwoTurnCreditLLM(MockLLM):
+        async def generate(self, system_prompt: str, user_prompt: str) -> str:
+            self.calls.append((system_prompt, user_prompt))
+            q_block = user_prompt.split("<question>")[-1]
+            if "Rewrite follow-up queries" in system_prompt:
+                assert "160 credits" in user_prompt
+                return (
+                    "Does the 160-credit graduation requirement for regular-entry "
+                    "B.Tech students apply to lateral-entry students?"
+                )
+            if "lateral-entry" in q_block:
+                assert "<conversation_history>" in user_prompt
+                assert "160 credits" in user_prompt
+                return (
+                    "No, lateral-entry students need 120 credits with CGPA $\\ge$ 5.0 [1], "
+                    "compared with 160 credits for regular entry."
+                )
+            if "regular-entry" in q_block:
+                return "Regular-entry B.Tech students must earn 160 credits with CGPA $\\ge$ 5 [1]."
+            return "I couldn't find this in the provided documents."
+
+    client, retriever, _pipeline, _rag = _build_test_app(tmp_path)
+    rag_with_llm = RAGService(
+        settings=Settings(
+            _env_file=None,
+            rerank_abstain_threshold=0.1,
+            chroma_persist_dir=str(tmp_path / "chroma"),
+            bm25_index_path=str(tmp_path / "bm25.json"),
+        ),
+        retriever=retriever,
+        llm=TwoTurnCreditLLM(),
+    )
+    app = create_app(
+        Settings(
+            _env_file=None,
+            app_env="test",
+            llm_provider="mock",
+            chroma_persist_dir=str(tmp_path / "chroma"),
+            bm25_index_path=str(tmp_path / "bm25.json"),
+        )
+    )
+    app.dependency_overrides[get_rag_service] = lambda: rag_with_llm
+
+    retriever.sync_corpus(
+        [
+            ChunkRecord(
+                chunk_id="r22__p10",
+                file="VNR-R22.pdf",
+                page=10,
+                section_title="Semester Scheme:",
+                chunk_index=0,
+                text=(
+                    "Regular-entry B.Tech student must secure a total of 160 credits "
+                    "with a CGPA >= 5 to graduate."
+                ),
+                token_count=20,
+                content_hash="ch-r1",
+                file_hash="fh-r22",
+            ),
+            ChunkRecord(
+                chunk_id="r22__p40",
+                file="VNR-R22.pdf",
+                page=40,
+                section_title="33.1 Award of B.Tech. Degree:",
+                chunk_index=1,
+                text=(
+                    "A lateral entry B.Tech student shall register for 120 credits and "
+                    "secure a minimum of 120 credits with CGPA >= 5.0 from II year to IV year."
+                ),
+                token_count=28,
+                content_hash="ch-r2",
+                file_hash="fh-r22",
+            ),
+        ]
+    )
+
+    async with client:
+        pass  # fixture helper not used for /ask directly below
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as api_client:
+        r1 = await api_client.post(
+            "/ask",
+            json={
+                "question": (
+                    "Under VNR VJIET R22, how many credits must a regular-entry "
+                    "B.Tech student earn to graduate?"
+                ),
+                "session_id": "lat-sess",
+            },
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["abstained"] is False
+        assert "160 credits" in d1["answer"]
+        assert "CGPA ≥ 5 [1]" in d1["answer"]
+        assert "$\\ge$" not in d1["answer"]
+
+        r2 = await api_client.post(
+            "/ask",
+            json={
+                "question": "Does that same credit requirement apply to lateral-entry students?",
+                "session_id": "lat-sess",
+            },
+        )
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["abstained"] is False
+        assert "120 credits" in d2["answer"]
+        assert "160" in d2["answer"]
+        assert "CGPA ≥ 5.0 [1]" in d2["answer"]
+        assert "$\\ge$" not in d2["answer"]
+        assert d2["citations"]
+        assert d2["citations"][0]["page"] == 40
+
+    assert normalize_display_math("CGPA $\\ge$ 5.0 and $\\le 10$ plus $10\\%$") == (
+        "CGPA ≥ 5.0 and ≤ 10 plus 10%"
+    )
