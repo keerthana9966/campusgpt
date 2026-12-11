@@ -33,3 +33,20 @@ To re-run with a live LLM judge (`gemini`, `groq`, or `ollama`), set your provid
 ```bash
 python eval/run_eval.py --provider gemini
 ```
+
+## 4. VNR VJIET R22 Retrieval Ablation (All 50 Questions, Live Gemini)
+
+- **Generated:** 2026-12-11
+- **Dataset:** `eval/vnr_r22_questions.jsonl` (50 verified questions over `VNR-R22-BTech-Academic-Regulations-08-11-2023.pdf`: 20 factual, 10 numeric, 10 multi-chunk, 10 unanswerable)
+- **Index:** Live 372-chunk ChromaDB + BM25 index (`chunk_size=500`, `chunk_overlap=80`)
+- **Evaluation Mode:** Live `gemini` answers and `judge_v1.txt` scoring via `BAAI/bge-small-en-v1.5` + `cross-encoder/ms-marco-MiniLM-L-6-v2` (no threshold tuning; default `RERANK_ABSTAIN_THRESHOLD=0.35`, active in `hybrid_rerank`)
+
+| Strategy | Any-Page Hit@5 (40) | All-Req Hit@5 (40) | Multi-Chunk All-Req (10) | MRR (40) | Judge Correctness (50) | Binary Acc (50) | Numeric EM (10) | Faithfulness (50) | Citation Acc (40) | False Abstain (40) | Unsupported (50) | Abstain P / R | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: |
+| `dense` | 0.950 (38/40) | 0.850 (34/40) | 0.600 (6/10) | 0.843 | 0.860 | 0.820 (41/50) | 0.667 | 1.000 | 0.850 (34/40) | 4 | 0 | 0.71 / 1.00 | 2422.8 | 11924.7 |
+| `bm25` | 0.950 (38/40) | 0.900 (36/40) | 0.800 (8/10) | 0.873 | 0.890 | 0.840 (42/50) | 0.817 | 0.990 | 0.875 (35/40) | 3 | 1 | 0.77 / 1.00 | 2534.4 | 11517.8 |
+| `hybrid` | 1.000 (40/40) | 0.950 (38/40) | 0.800 (8/10) | 0.907 | 0.920 | 0.900 (45/50) | 0.747 | 1.000 | 0.925 (37/40) | 3 | 0 | 0.77 / 1.00 | 2682.9 | 10099.2 |
+| `hybrid_rerank` | 1.000 (40/40) | 0.975 (39/40) | 0.900 (9/10) | 0.887 | 0.930 | 0.880 (44/50) | 0.817 | 0.990 | 0.975 (39/40) | 1 | 1 | 0.91 / 1.00 | 2695.3 | 7944.4 |
+
+- **Hybrid fusion (`hybrid`) eliminates single-retriever blind spots**, lifting Any-Page Hit@5 from `0.950` (`dense` and `bm25`) to `1.000` (`40/40`) and MRR to `0.907`.
+- **Cross-encoder reranking (`hybrid_rerank`) yields the highest multi-passage recall, citation accuracy, and lowest false abstentions**: All-Required-Pages Hit@5 reaches `0.975` (`39/40`, `9/10` on `multi-chunk`), Citation Accuracy reaches `0.975` (`39/40`), False Abstentions drop from `4` (`dense`) / `3` (`bm25`, `hybrid`) to `1`, and Abstain Precision rises from `0.71` (`dense`) / `0.77` (`bm25`, `hybrid`) to `0.91`, at essentially unchanged median latency (`2695.3 ms` vs `2682.9 ms` for `hybrid`).

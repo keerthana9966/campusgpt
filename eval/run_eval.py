@@ -214,6 +214,8 @@ async def _llm_judge(
     """Score correctness and faithfulness using judge_v1.txt rubric."""
     if is_unanswerable and abstained:
         return 1.0, 1.0
+    if not is_unanswerable and abstained:
+        return 0.0, 1.0
     ctx = "\n\n".join(retrieved_texts)
     prompt = judge_template.format(
         question=question,
@@ -840,6 +842,12 @@ async def async_main() -> int:
     parser.add_argument("--bm25-path", type=Path, default=None)
     parser.add_argument("--split", choices=["all", "dev", "test"], default="all")
     parser.add_argument("--split-file", type=Path, default=None)
+    parser.add_argument(
+        "--modes",
+        nargs="+",
+        choices=["dense", "bm25", "hybrid", "hybrid_rerank"],
+        default=None,
+    )
     parser.add_argument("--calibrate", action="store_true")
     parser.add_argument("--freeze-splits-only", action="store_true")
     parser.add_argument("--multiturn", type=Path, default=None)
@@ -901,10 +909,17 @@ async def async_main() -> int:
         questions = [q for q in questions if q["id"] in target_ids]
         print(f"Loaded split={args.split} ({len(questions)} questions) from {split_path}")
 
-    configs: list[tuple[str, RetrievalMode, int, int]] = (
-        [("retrieval:hybrid_rerank", "hybrid_rerank", settings.chunk_size, settings.chunk_overlap)]
-        if args.use_existing_index
-        else [
+    if args.modes:
+        configs = [
+            (f"retrieval:{m}", m, settings.chunk_size, settings.chunk_overlap)
+            for m in args.modes
+        ]
+    elif args.use_existing_index:
+        configs = [
+            ("retrieval:hybrid_rerank", "hybrid_rerank", settings.chunk_size, settings.chunk_overlap)
+        ]
+    else:
+        configs = [
             ("retrieval:dense", "dense", 500, 80),
             ("retrieval:bm25", "bm25", 500, 80),
             ("retrieval:hybrid", "hybrid", 500, 80),
@@ -912,7 +927,6 @@ async def async_main() -> int:
             ("chunk:300", "hybrid_rerank", 300, 50),
             ("chunk:800", "hybrid_rerank", 800, 120),
         ]
-    )
 
     all_results: list[dict[str, Any]] = []
     for name, mode, c_size, c_overlap in configs:
@@ -956,8 +970,9 @@ async def async_main() -> int:
     results_dir = REPO_ROOT / "eval" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    mode_tag = "_".join(args.modes) + "_" if args.modes else ""
     prefix = "r22_eval" if args.use_existing_index else "eval"
-    out_json = results_dir / f"{prefix}_{args.split}_{ts}.json"
+    out_json = results_dir / f"{prefix}_{mode_tag}{args.split}_{ts}.json"
     out_json.write_text(json.dumps(all_results, indent=2), encoding="utf-8")
 
     if not args.use_existing_index or args.report_out is not None:
