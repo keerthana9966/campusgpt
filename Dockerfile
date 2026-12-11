@@ -33,10 +33,11 @@ FROM python:3.11-slim AS runtime
 ARG EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
 ARG RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
 # BUNDLE_DATA options:
-#   all     - ingest all supported documents in data/raw (including custom PDFs & samples/)
-#   samples - skip non-sample files and ingest only redistributable files in data/raw/samples/
+#   samples - (default, public-safe) skip non-sample files and ingest only data/raw/samples/
 #   none    - build empty data dirs without build-time ingestion
-ARG BUNDLE_DATA=all
+#   all     - ingest all supported documents in data/raw (requires REDISTRIBUTION_CONFIRMED=yes)
+ARG BUNDLE_DATA=samples
+ARG REDISTRIBUTION_CONFIRMED=no
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -76,10 +77,18 @@ ENV HF_HUB_OFFLINE="1" \
 
 # Copy corpus sources and build ChromaDB + BM25 + SQLite manifest at build time
 COPY data/raw /app/data/raw
-RUN if [ "$BUNDLE_DATA" = "samples" ]; then \
+RUN if [ "$BUNDLE_DATA" = "all" ]; then \
+      if [ "$REDISTRIBUTION_CONFIRMED" != "yes" ]; then \
+        echo "ERROR: BUNDLE_DATA=all is blocked unless REDISTRIBUTION_CONFIRMED=yes" >&2; \
+        exit 1; \
+      fi; \
+    elif [ "$BUNDLE_DATA" = "samples" ]; then \
       find /app/data/raw -mindepth 1 -maxdepth 1 ! -name samples ! -name .gitkeep -exec rm -rf {} + ; \
     elif [ "$BUNDLE_DATA" = "none" ]; then \
       find /app/data/raw -mindepth 1 -maxdepth 1 ! -name .gitkeep -exec rm -rf {} + ; \
+    else \
+      echo "ERROR: Invalid BUNDLE_DATA='$BUNDLE_DATA' (must be samples, none, or all with REDISTRIBUTION_CONFIRMED=yes)" >&2; \
+      exit 1; \
     fi \
     && if [ "$BUNDLE_DATA" != "none" ]; then \
       python -m app.ingestion.cli --dir /app/data/raw ; \

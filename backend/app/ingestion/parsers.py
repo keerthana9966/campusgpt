@@ -48,9 +48,7 @@ def parse_bytes(filename: str, data: bytes) -> list[ParsedPage]:
 _NUMBERED_HEADING_RE = re.compile(r"^(?:\d+(?:\.\d+)*|[IVX]+)[.):\s]")
 
 
-def _looks_like_heading(
-    text: str, size: float, median_size: float, is_bold: bool
-) -> bool:
+def _looks_like_heading(text: str, size: float, median_size: float, is_bold: bool) -> bool:
     """Distinguish section headings from short bold inline sentence fragments."""
     cleaned = text.strip()
     if not cleaned or len(cleaned) > 100 or cleaned[0].islower():
@@ -71,9 +69,7 @@ def _looks_like_heading(
             return False
         # Standalone short ALL-CAPS or Title Case header without trailing clause continuation
         words = [w for w in cleaned.split() if any(ch.isalpha() for ch in w)]
-        return bool(words) and (
-            cleaned.isupper() or all(w[0].isupper() for w in words[:3])
-        )
+        return bool(words) and (cleaned.isupper() or all(w[0].isupper() for w in words[:3]))
     return False
 
 

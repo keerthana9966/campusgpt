@@ -33,9 +33,7 @@ _LATEX_COMMAND_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\\pm(?![A-Za-z])"), "±"),
     (re.compile(r"\\%"), "%"),
 ]
-_LATEX_MATH_SPAN_RE = re.compile(
-    r"\$([^$\n]*\\(?:geq?|leq?|neq|approx|times|pm|%)[^$\n]*)\$"
-)
+_LATEX_MATH_SPAN_RE = re.compile(r"\$([^$\n]*\\(?:geq?|leq?|neq|approx|times|pm|%)[^$\n]*)\$")
 
 
 def normalize_display_math(text: str) -> str:

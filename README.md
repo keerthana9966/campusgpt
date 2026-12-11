@@ -1,5 +1,7 @@
 # CampusGPT
 
+[![CI](https://github.com/keerthana9966/campusgpt/actions/workflows/ci.yml/badge.svg)](https://github.com/keerthana9966/campusgpt/actions/workflows/ci.yml)
+
 **Grounded Retrieval-Augmented Generation (RAG) assistant for college academic regulations and placement FAQs**, featuring hybrid retrieval (ChromaDB + BM25 + RRF), cross-encoder reranking, pre-LLM abstention gating, clickable page-level citations, multi-turn query rewriting, resilient multi-provider failover, and configurable security guardrails.
 
 ![Demo Placeholder](https://via.placeholder.com/900x420?text=CampusGPT+Streaming+Chat+%26+Citation+Demo+GIF)

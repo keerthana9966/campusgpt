@@ -97,6 +97,7 @@ class HybridRetriever:
             candidates = self.sparse_store.search(query, top_k=k_final, filters=filters)
             bm25_ms = round((time.perf_counter() - t_ret_start) * 1000, 2)
         else:
+
             def _run_dense() -> tuple[list[RetrievedChunk], float]:
                 t0 = time.perf_counter()
                 hits = self.dense_store.search(query, top_k=candidates_n, filters=filters)

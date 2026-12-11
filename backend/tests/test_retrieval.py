@@ -220,9 +220,7 @@ def test_cross_encoder_reranker_truncates_passages() -> None:
 
     reranker = CrossEncoderReranker(max_chars=120)
     reranker._model = TruncCheckModel()
-    long_chunk = RetrievedChunk(
-        chunk_id="c1", file="a.txt", page=1, text="word " * 100, score=0.5
-    )
+    long_chunk = RetrievedChunk(chunk_id="c1", file="a.txt", page=1, text="word " * 100, score=0.5)
     out = reranker.rerank("query", [long_chunk], top_k=1)
     assert len(out) == 1
     assert captured_lengths == [120]

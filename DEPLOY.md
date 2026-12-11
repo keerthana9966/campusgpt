@@ -19,13 +19,13 @@ This guide covers deploying CampusGPT as a **single-container Docker Space** on 
 
 Institutional PDF handbooks (such as VNR VJIET's R22 Regulations) may have redistribution restrictions:
 
-- **Public Space without third-party PDFs (`BUNDLE_DATA=samples`)**:
-  - Skips any non-sample files in `data/raw/` during the Docker build and bundles only the redistributable corpus under `data/raw/samples/`.
-  - To use `BUNDLE_DATA=samples` automatically on Hugging Face Spaces, either build with `--build-arg BUNDLE_DATA=samples` or set `ARG BUNDLE_DATA=samples` in `Dockerfile` before pushing to a public repo.
-- **Private Space / Custom Institutional Corpus (`BUNDLE_DATA=all`, default)**:
+- **Public Space without third-party PDFs (`BUNDLE_DATA=samples`, default)**:
+  - `Dockerfile` defaults to `ARG BUNDLE_DATA=samples` and `ARG REDISTRIBUTION_CONFIRMED=no`, skipping any non-sample files in `data/raw/` and bundling only the redistributable corpus under `data/raw/samples/`.
+  - Setting `BUNDLE_DATA` to `all` (or anything other than `samples`/`none`) fails the build unless `--build-arg REDISTRIBUTION_CONFIRMED=yes` is also explicitly passed.
+- **Private Space / Custom Institutional Corpus (`BUNDLE_DATA=all`)**:
   1. Download the official VNR VJIET R22 B.Tech Academic Regulations PDF (`VNR-R22-BTech-Academic-Regulations-08-11-2023.pdf`) from VNR VJIET's official website (**Academics -> Academic Regulations -> R22**).
   2. Place it inside `data/raw/` locally before building (`data/raw/*.pdf` outside `data/raw/samples/` is gitignored so proprietary PDFs are not pushed unintentionally to public Git remotes).
-  3. Build with default `BUNDLE_DATA=all` so the image ingests `data/raw/` into `/app/data/chroma` and `/app/data/bm25/index.pkl` at build time.
+  3. Build explicitly with `--build-arg BUNDLE_DATA=all --build-arg REDISTRIBUTION_CONFIRMED=yes` so the image ingests `data/raw/` into `/app/data/chroma` and `/app/data/bm25/index.pkl` at build time.
 - **Empty Index (`BUNDLE_DATA=none`)**:
   - Caches embedding and reranker weights cleanly without pre-ingesting documents (intended only when `DEMO_MODE=false` with persistent storage).
 
