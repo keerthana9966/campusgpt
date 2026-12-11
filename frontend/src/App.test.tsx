@@ -443,4 +443,75 @@ describe("CampusGPT UI: New Chat, Stop generating, and Document Deletion", () =>
     expect(dialog).toBeInTheDocument();
     expect(dialog).toHaveTextContent("Page 40");
   });
+
+  it("renders demo banner and hides upload panel and delete buttons when demo_mode is true", async () => {
+    const user = userEvent.setup();
+    const resetCalls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(
+            JSON.stringify({
+              status: "ok",
+              ready: true,
+              app_name: "CampusGPT",
+              environment: "production",
+              version: "0.1.0",
+              llm_provider: "gemini",
+              guardrails_enabled: true,
+              demo_mode: true,
+              max_query_length: 500,
+              rate_limit_per_minute: 20,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith("/documents")) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: "hash-r22",
+                file_name: "VNR-R22.pdf",
+                chunk_count: 372,
+                ingested_at: "2026-12-10 18:22:27",
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        if (url.includes("/conversations/") && url.endsWith("/reset")) {
+          resetCalls.push(url);
+          return new Response(JSON.stringify({ status: "reset" }), {
+            status: 200,
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    render(<App />);
+
+    const banner = await screen.findByTestId("demo-banner");
+    expect(banner).toHaveTextContent(/Demo Mode/i);
+    expect(banner).toHaveTextContent(/20 req\/min/i);
+    expect(banner).toHaveTextContent(/500 chars/i);
+
+    await screen.findByText("VNR-R22.pdf");
+    expect(screen.queryByText(/Ingest Documents/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Upload PDF, DOCX, or TXT/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Delete VNR-R22\.pdf/i })
+    ).not.toBeInTheDocument();
+
+    const input = screen.getByPlaceholderText(/Ask a question/i);
+    expect(input).toHaveAttribute("maxLength", "500");
+
+    await user.click(screen.getByRole("button", { name: /New Chat/i }));
+    expect(resetCalls.length).toBe(0);
+  });
 });

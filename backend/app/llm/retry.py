@@ -23,12 +23,16 @@ BACKOFF_SCHEDULE_SECONDS: tuple[float, ...] = (1.0, 2.0, 4.0)
 
 _KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s\"']+", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._-]+", re.IGNORECASE)
+_GEMINI_KEY_RE = re.compile(r"AIza[A-Za-z0-9_-]{10,}")
+_GROQ_KEY_RE = re.compile(r"gsk_[A-Za-z0-9_-]{10,}")
 
 
 def redact_secrets(text: str) -> str:
     """Mask API keys and Bearer tokens before logging or surfacing errors."""
     masked = _KEY_PARAM_RE.sub(r"\1***", text)
-    return _BEARER_RE.sub(r"\1***", masked)
+    masked = _BEARER_RE.sub(r"\1***", masked)
+    masked = _GEMINI_KEY_RE.sub("AIza***", masked)
+    return _GROQ_KEY_RE.sub("gsk_***", masked)
 
 
 def parse_retry_after(header_value: str | None) -> float | None:

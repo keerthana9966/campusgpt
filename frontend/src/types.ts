@@ -83,9 +83,13 @@ export interface IngestResponse {
 
 export interface HealthStatus {
   status: string;
+  ready?: boolean;
   app_name: string;
   environment: string;
   version: string;
   llm_provider: string;
   guardrails_enabled: boolean;
+  demo_mode?: boolean;
+  max_query_length?: number;
+  rate_limit_per_minute?: number;
 }

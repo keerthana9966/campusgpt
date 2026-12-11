@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     app_env: Literal["development", "staging", "production", "test"] = "development"
     app_version: str = "0.1.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    demo_mode: bool = False
+    warmup_on_startup: bool | None = None
+    static_dir: str = ""
 
     # LLM Provider
     llm_provider: Literal["gemini", "groq", "ollama", "mock"] = "gemini"
@@ -57,7 +60,7 @@ class Settings(BaseSettings):
     guardrails_enabled: bool = True
     max_query_length: int = Field(default=1000, ge=10, le=10000)
     max_history_turns: int = Field(default=3, ge=0, le=10)
-    rate_limit_per_minute: int = Field(default=30, ge=1, le=1000)
+    rate_limit_per_minute: int = Field(default=20, ge=1, le=1000)
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
     @field_validator("chunk_overlap")
@@ -74,6 +77,13 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         """Return parsed list of allowed CORS origins."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def should_warmup(self) -> bool:
+        """Whether lifespan should run the startup warm-up query before /health reports ready."""
+        if self.warmup_on_startup is not None:
+            return self.warmup_on_startup
+        return self.app_env != "test"
 
 
 @lru_cache(maxsize=1)

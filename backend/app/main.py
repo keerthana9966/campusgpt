@@ -1,23 +1,68 @@
-"""FastAPI application entrypoint and middleware configuration."""
+"""FastAPI application entrypoint, warm-up lifecycle, middleware, and SPA serving."""
 
+import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request, Response, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.ask import router as ask_router
 from app.api.health import router as health_router
 from app.api.ingest import router as ingest_router
 from app.core.config import Settings, get_settings
+from app.core.deps import get_retriever
 from app.core.logging import configure_logging, get_logger, request_id_ctx
 from app.core.security import GuardrailError, SlidingWindowRateLimiter
 from app.generation.rag import FRIENDLY_LLM_ERROR
 from app.llm.base import LLMError
 from app.llm.retry import redact_secrets
+
+_RATE_LIMITED_PREFIXES = (
+    "/ask",
+    "/ingest",
+    "/documents",
+    "/conversations",
+    "/api/ask",
+    "/api/ingest",
+    "/api/documents",
+    "/api/conversations",
+)
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Resolve real client IP, honoring reverse-proxy headers (e.g. HF Spaces)."""
+    forwarded = request.headers.get("X-Forwarded-For", "").strip()
+    if forwarded:
+        first_ip = forwarded.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    real_ip = request.headers.get("X-Real-IP", "").strip()
+    if real_ip:
+        return real_ip
+    return request.client.host if request.client else "unknown"
+
+
+def _warmup_retriever(settings: Settings) -> int:
+    """Load embedding/reranker models and run a warm-up query against the indexed corpus."""
+    retriever = get_retriever(settings)
+    retriever.retrieve("minimum attendance required", top_k=1, mode="hybrid_rerank")
+    return retriever.sparse_store.size
+
+
+def _resolve_static_dir(settings: Settings) -> Path | None:
+    """Return built frontend directory when present for single-container serving."""
+    if settings.static_dir.strip():
+        candidate = Path(settings.static_dir)
+    else:
+        candidate = Path(__file__).resolve().parents[1] / "static"
+    return candidate if (candidate / "index.html").is_file() else None
 
 
 def validate_startup_config(settings: Settings, logger: logging.Logger) -> None:
@@ -46,18 +91,48 @@ def validate_startup_config(settings: Settings, logger: logging.Logger) -> None:
         )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    warmup_fn: Callable[[Settings], object] | None = None,
+) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
     configure_logging(resolved_settings.log_level)
     logger = get_logger("app.main")
     validate_startup_config(resolved_settings, logger)
 
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        if resolved_settings.should_warmup:
+            t0 = time.perf_counter()
+            try:
+                fn = warmup_fn or _warmup_retriever
+                chunk_count = await asyncio.to_thread(fn, resolved_settings)
+                app_instance.state.ready = True
+                logger.info(
+                    "warmup_completed",
+                    extra={
+                        "extra_fields": {
+                            "chunks": chunk_count,
+                            "warmup_ms": round((time.perf_counter() - t0) * 1000, 2),
+                        }
+                    },
+                )
+            except Exception as exc:
+                app_instance.state.ready = False
+                logger.error(
+                    "warmup_failed",
+                    extra={"extra_fields": {"error": redact_secrets(str(exc))}},
+                )
+        yield
+
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
         description="Grounded RAG assistant for college regulations and placement FAQs.",
+        lifespan=lifespan,
     )
+    app.state.ready = not resolved_settings.should_warmup
     if settings is not None:
         app.dependency_overrides[get_settings] = lambda: resolved_settings
 
@@ -103,8 +178,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         token = request_id_ctx.set(req_id)
         start = time.perf_counter()
         try:
-            if request.url.path != "/health":
-                client_ip = request.client.host if request.client else "unknown"
+            path = request.url.path
+            if path.startswith(_RATE_LIMITED_PREFIXES):
+                client_ip = _extract_client_ip(request)
                 allowed, retry_after = rate_limiter.allow(client_ip)
                 if not allowed:
                     return JSONResponse(
@@ -132,6 +208,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(ingest_router)
     app.include_router(ask_router)
+    app.include_router(health_router, prefix="/api", include_in_schema=False)
+    app.include_router(ingest_router, prefix="/api", include_in_schema=False)
+    app.include_router(ask_router, prefix="/api", include_in_schema=False)
+
+    static_root = _resolve_static_dir(resolved_settings)
+    if static_root is not None:
+        assets_dir = static_root / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="static-assets")
+        index_html = static_root / "index.html"
+        resolved_static_root = static_root.resolve()
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa(full_path: str) -> FileResponse:
+            if full_path.startswith("api/"):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            if full_path:
+                candidate = (resolved_static_root / full_path).resolve()
+                if candidate.is_relative_to(resolved_static_root) and candidate.is_file():
+                    return FileResponse(candidate)
+            return FileResponse(index_html)
+
     return app
 
 

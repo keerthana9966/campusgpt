@@ -15,6 +15,7 @@ import type { Citation, DocumentInfo, IngestResponse } from "../types";
 interface SidebarProps {
   open: boolean;
   onClose: () => void;
+  demoMode?: boolean;
   documents: DocumentInfo[];
   sourcesUsed: Citation[];
   selectedFileFilter: string;
@@ -28,6 +29,7 @@ interface SidebarProps {
 export function Sidebar({
   open,
   onClose,
+  demoMode = false,
   documents,
   sourcesUsed,
   selectedFileFilter,
@@ -97,50 +99,52 @@ export function Sidebar({
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto p-4">
-          {/* Upload Panel */}
-          <section className="space-y-2.5">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Ingest Documents
-            </h2>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept=".pdf,.docx,.txt,.md"
-              className="hidden"
-              onChange={(e) => handleFiles(e.target.files)}
-            />
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
-              className="flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-center transition hover:border-indigo-400 hover:bg-indigo-50/40 disabled:opacity-60"
-            >
-              {uploading ? (
-                <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-              ) : (
-                <Upload className="h-5 w-5 text-indigo-600" />
-              )}
-              <span className="text-xs font-medium text-slate-700">
-                {uploading ? "Ingesting..." : "Upload PDF, DOCX, or TXT"}
-              </span>
-              <span className="text-[11px] text-slate-400">
-                Deduplicated by content hash
-              </span>
-            </button>
+          {/* Upload Panel (hidden in read-only demo mode) */}
+          {!demoMode && (
+            <section className="space-y-2.5">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Ingest Documents
+              </h2>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.docx,.txt,.md"
+                className="hidden"
+                onChange={(e) => handleFiles(e.target.files)}
+              />
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-center transition hover:border-indigo-400 hover:bg-indigo-50/40 disabled:opacity-60"
+              >
+                {uploading ? (
+                  <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+                ) : (
+                  <Upload className="h-5 w-5 text-indigo-600" />
+                )}
+                <span className="text-xs font-medium text-slate-700">
+                  {uploading ? "Ingesting..." : "Upload PDF, DOCX, or TXT"}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Deduplicated by content hash
+                </span>
+              </button>
 
-            {uploadNotice && (
-              <div className="flex items-start gap-1.5 rounded-lg bg-emerald-50 p-2.5 text-xs text-emerald-800">
-                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                <span>{uploadNotice}</span>
-              </div>
-            )}
-            {uploadError && (
-              <div className="rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700">
-                {uploadError}
-              </div>
-            )}
-          </section>
+              {uploadNotice && (
+                <div className="flex items-start gap-1.5 rounded-lg bg-emerald-50 p-2.5 text-xs text-emerald-800">
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <span>{uploadNotice}</span>
+                </div>
+              )}
+              {uploadError && (
+                <div className="rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700">
+                  {uploadError}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Indexed Corpus + Filter */}
           <section className="space-y-2.5">
@@ -194,20 +198,22 @@ export function Sidebar({
                         <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-slate-500 ring-1 ring-slate-200">
                           {doc.chunk_count}
                         </span>
-                        <button
-                          type="button"
-                          disabled={deletingDocId !== null}
-                          onClick={() => setConfirmDoc(doc)}
-                          aria-label={`Delete ${doc.file_name}`}
-                          title={`Delete ${doc.file_name}`}
-                          className="rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {isDeleting ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-600" />
-                          ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
-                          )}
-                        </button>
+                        {!demoMode && (
+                          <button
+                            type="button"
+                            disabled={deletingDocId !== null}
+                            onClick={() => setConfirmDoc(doc)}
+                            aria-label={`Delete ${doc.file_name}`}
+                            title={`Delete ${doc.file_name}`}
+                            className="rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {isDeleting ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-600" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
                       </div>
                     </li>
                   );

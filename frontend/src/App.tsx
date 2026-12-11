@@ -80,11 +80,30 @@ export default function App() {
     }
   };
 
+  const isDemoMode = Boolean(health?.demo_mode);
+  const maxQueryLength = health?.max_query_length ?? 1000;
+  const rateLimitPerMin = health?.rate_limit_per_minute ?? 20;
+
   useEffect(() => {
-    fetchHealth()
-      .then(setHealth)
-      .catch(() => setHealth(null));
+    let cancelled = false;
+    const loadHealth = async () => {
+      try {
+        const status = await fetchHealth();
+        if (!cancelled) setHealth(status);
+      } catch {
+        if (!cancelled) {
+          setHealth(null);
+          window.setTimeout(() => {
+            if (!cancelled) void loadHealth();
+          }, 3000);
+        }
+      }
+    };
+    void loadHealth();
     refreshDocuments();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -142,9 +161,11 @@ export default function App() {
     sessionIdRef.current = nextSessionId;
     setSessionId(nextSessionId);
 
-    resetConversation(previousSessionId).catch(() => {
-      // Non-blocking: backend may be offline or already clean
-    });
+    if (!isDemoMode) {
+      resetConversation(previousSessionId).catch(() => {
+        // Non-blocking: backend may be offline or already clean
+      });
+    }
   };
 
   const handleUpload = async (files: File[]) => {
@@ -179,6 +200,13 @@ export default function App() {
   const sendQuestion = async (questionText: string) => {
     const trimmed = questionText.trim();
     if (!trimmed || isLoading) return;
+    if (trimmed.length > maxQueryLength) {
+      setToast({
+        kind: "error",
+        message: `Question exceeds maximum allowed length (${maxQueryLength} characters).`,
+      });
+      return;
+    }
 
     const requestId = generateId();
     activeRequestIdRef.current = requestId;
@@ -362,6 +390,23 @@ export default function App() {
         </div>
       </header>
 
+      {isDemoMode && (
+        <div
+          role="status"
+          data-testid="demo-banner"
+          className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-medium text-amber-900"
+        >
+          <span className="inline-flex items-center rounded bg-amber-200/80 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-amber-950">
+            Demo Mode
+          </span>
+          <span>
+            Read-only public corpus &middot; Uploads, deletions, and shared resets
+            are disabled &middot; Limit {rateLimitPerMin} req/min &middot; Max{" "}
+            {maxQueryLength} chars
+          </span>
+        </div>
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div
@@ -394,6 +439,7 @@ export default function App() {
         <Sidebar
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
+          demoMode={isDemoMode}
           documents={documents}
           sourcesUsed={sourcesUsed}
           selectedFileFilter={selectedFileFilter}
@@ -459,6 +505,7 @@ export default function App() {
               <input
                 type="text"
                 value={input}
+                maxLength={maxQueryLength}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
                   selectedFileFilter

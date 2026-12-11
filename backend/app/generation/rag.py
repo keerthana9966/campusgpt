@@ -140,10 +140,11 @@ class RAGService:
 
     def validate_request(self, request: AskRequest) -> str:
         """Validate and sanitize the incoming question under current guardrail settings."""
+        enforce = self.settings.guardrails_enabled or self.settings.demo_mode
         sanitized_q, injection_hits = validate_user_query(
             request.question,
             max_length=self.settings.max_query_length,
-            guardrails_enabled=self.settings.guardrails_enabled,
+            guardrails_enabled=enforce,
         )
         if injection_hits:
             logger.warning(
