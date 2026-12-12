@@ -7,7 +7,6 @@
 ## Demo
 
 [▶ Watch the CampusGPT demo](https://github.com/user-attachments/assets/7802eb67-9d18-4edb-a3ee-5d40d943f52e)
-*(Replace with recorded demo GIF of streaming answers, Demo Mode banner, and clickable citation chips.)*
 
 ---
 
@@ -71,7 +70,7 @@ See [docs/architecture.md](docs/architecture.md) for a stage-by-stage deep dive.
 
 ### 1. Docker Compose (Dev / Full Stack: Backend + Nginx Frontend)
 ```bash
-git clone <your-repo-url> && cd RAG
+git clone https://github.com/keerthana9966/campusgpt.git && cd campusgpt
 cp .env.example .env                      # Set LLM_PROVIDER, GEMINI_API_KEY, and optional GROQ fallback
 docker compose up --build -d              # Starts backend (:8000) + frontend (:5173)
 docker compose exec backend python -m app.ingestion.cli --dir /app/data/raw
