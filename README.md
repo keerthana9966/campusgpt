@@ -4,7 +4,9 @@
 
 **Grounded Retrieval-Augmented Generation (RAG) assistant for college academic regulations and placement FAQs**, featuring hybrid retrieval (ChromaDB + BM25 + RRF), cross-encoder reranking, pre-LLM abstention gating, clickable page-level citations, multi-turn query rewriting, resilient multi-provider failover, and configurable security guardrails.
 
-![Demo Placeholder](https://via.placeholder.com/900x420?text=CampusGPT+Streaming+Chat+%26+Citation+Demo+GIF)
+## Demo
+
+[▶ Watch the CampusGPT demo](https://github.com/user-attachments/assets/7802eb67-9d18-4edb-a3ee-5d40d943f52e)
 *(Replace with recorded demo GIF of streaming answers, Demo Mode banner, and clickable citation chips.)*
 
 ---
